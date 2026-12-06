@@ -104,6 +104,43 @@ async function loadMainTitles(db: Db, ids: number[]) {
   return translations;
 }
 
+// Options cover all visible plans, independently of the current filters/cursor.
+// Resolve the current revision with the same joins used by the plan list.
+async function loadPlanFilterOptions(db: Db) {
+  const rows = resultRows(await db.execute(sql`
+    WITH latest_revisions AS (
+      SELECT r.planId,MAX(r.revisionNumber) AS revisionNumber
+      FROM pmv2_simplified_plan_revisions r
+      INNER JOIN pmv2_simplified_plans s ON s.programId=r.planId
+      WHERE s.state<>'retired'
+      GROUP BY r.planId
+    )
+    SELECT DISTINCT s.siteId,si.name AS siteName,s.sectionId,se.name AS sectionName
+    FROM pmv2_simplified_plans s
+    LEFT JOIN latest_revisions latest ON latest.planId=s.programId
+    LEFT JOIN pmv2_simplified_plan_revisions r
+      ON r.planId=latest.planId AND r.revisionNumber=latest.revisionNumber
+    INNER JOIN pmv2_programs p ON p.id=COALESCE(r.programId,s.programId)
+    INNER JOIN pmv2_unified_team_links l ON l.pmv2TeamId=p.teamId
+    INNER JOIN maintenance_teams t ON t.id=l.maintenanceTeamId
+    LEFT JOIN sites si ON si.id=s.siteId
+    LEFT JOIN sections se ON se.id=s.sectionId
+    WHERE s.state<>'retired'
+    ORDER BY si.name,s.siteId,se.name,s.sectionId`));
+  const sites = new Map<number, { id: number; name: string }>();
+  const sections = new Map<number, { id: number; siteId: number; name: string }>();
+  for (const row of rows) {
+    const siteId = Number(row.siteId), sectionId = Number(row.sectionId);
+    if (siteId > 0 && typeof row.siteName === "string" && row.siteName.trim()) {
+      sites.set(siteId, { id: siteId, name: row.siteName });
+    }
+    if (siteId > 0 && sectionId > 0 && typeof row.sectionName === "string" && row.sectionName.trim()) {
+      sections.set(sectionId, { id: sectionId, siteId, name: row.sectionName });
+    }
+  }
+  return { sites: Array.from(sites.values()), sections: Array.from(sections.values()) };
+}
+
 export function createPmv2SimplifiedRouter(deps: Deps) {
   const enabled = () => { if (!deps.enabled()) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "إعداد المهام المبسط غير مفعل" }); };
   const mutationError = () => new TRPCError({ code: "BAD_REQUEST", message: "تعذر حفظ المهمة. تحقق من البيانات وحالة الفريق ثم حاول مجددًا" });
@@ -133,10 +170,16 @@ export function createPmv2SimplifiedRouter(deps: Deps) {
           WHERE m.teamId=t.id AND m.isActive=1 AND u.isActive=1 AND u.role IN ('technician','it_manager','it_member')
         ) ORDER BY t.name,t.id`)).map(row => ({ id: Number(row.id), name: String(row.name) }));
     }),
-    list: pmv2ManagementProcedure.input(z.object({ beforeId: z.number().int().positive().optional() }).optional()).query(async ({ ctx, input }) => {
+    list: pmv2ManagementProcedure.input(z.object({
+      beforeId: z.number().int().positive().optional(),
+      siteId: z.number().int().positive().optional(),
+      sectionId: z.number().int().positive().optional(),
+    }).optional()).query(async ({ ctx, input }) => {
       const db = await liveDb(deps, auth(ctx));
       const before = input?.beforeId ? sql`AND programId < ${input.beforeId}` : sql``;
-      const data = resultRows(await db.execute(planRowsSql(before, 51)));
+      const site = input?.siteId ? sql`AND siteId = ${input.siteId}` : sql``;
+      const section = input?.sectionId ? sql`AND sectionId = ${input.sectionId}` : sql``;
+      const data = resultRows(await db.execute(planRowsSql(sql`${before} ${site} ${section}`, 51)));
       const rows = data.slice(0, 50);
       const titles = await loadMainTitles(db, rows.map(row => Number(row.currentProgramId)));
       const page = rows.map(row => ({
@@ -145,7 +188,8 @@ export function createPmv2SimplifiedRouter(deps: Deps) {
         titleUr: titles.get(`${row.currentProgramId}:ur`) ?? "",
         siteName: row.siteName, sectionName: row.sectionName, teamName: row.teamName,
       }));
-      return { items: page, nextId: data.length > 50 ? page[page.length - 1].id : null };
+      const filterOptions = await loadPlanFilterOptions(db);
+      return { items: page, nextId: data.length > 50 ? page[page.length - 1].id : null, filterOptions };
     }),
     get: pmv2ManagementProcedure.input(z.object({ id: z.number().int().positive() })).query(async ({ ctx, input }) => {
       const db = await liveDb(deps, auth(ctx));

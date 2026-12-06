@@ -28,6 +28,41 @@ describe("simplified PMV2 API access",()=>{
     state.execute.mockResolvedValueOnce([[]]);await expect(caller("owner").teams()).rejects.toMatchObject({code:"FORBIDDEN"});
     expect(state.execute).toHaveBeenCalledTimes(1);
   });
+  it.each(["technician", "warehouse", "delegate", "senior_management", "observer"])("rejects filtered-list access for %s before reading options", async role => {
+    await expect(caller(role).list({ siteId: 1, sectionId: 2 })).rejects.toThrow();
+    expect(state.execute).not.toHaveBeenCalled();
+  });
+  it.each(["owner", "admin", "maintenance_manager", "general_maintenance_manager"])("keeps filtered-list access for active %s", async role => {
+    state.execute.mockResolvedValueOnce([[{ id: 7 }]]).mockResolvedValueOnce([[]]).mockResolvedValueOnce([[]]);
+    await expect(caller(role).list({ siteId: 1, sectionId: 2 })).resolves.toEqual({
+      items: [], nextId: null, filterOptions: { sites: [], sections: [] },
+    });
+    expect(state.execute).toHaveBeenCalledTimes(3);
+  });
+  it("checks the current filtered-list actor on every request and propagates read failures", async () => {
+    const account = caller("owner");
+    state.execute.mockResolvedValueOnce([[{ id: 7 }]]).mockResolvedValueOnce([[]]).mockResolvedValueOnce([[]]);
+    await expect(account.list({ siteId: 1 })).resolves.toEqual({ items: [], nextId: null, filterOptions: { sites: [], sections: [] } });
+    state.execute.mockResolvedValueOnce([[]]);
+    await expect(account.list({ siteId: 1 })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(state.execute).toHaveBeenCalledTimes(4);
+
+    state.execute.mockReset().mockResolvedValueOnce([[{ id: 7 }]]).mockRejectedValueOnce(new Error("list read unavailable"));
+    await expect(account.list({ sectionId: 2 })).rejects.toThrow("list read unavailable");
+    state.execute.mockReset().mockResolvedValueOnce([[{ id: 7 }]]).mockResolvedValueOnce([[]]).mockRejectedValueOnce(new Error("options read unavailable"));
+    await expect(account.list()).rejects.toThrow("options read unavailable");
+  });
+  it("rejects inactive, impersonated, disabled-feature and invalid-filter reads", async () => {
+    for (const account of [caller("owner", 0), caller("admin", 1, "observer")]) {
+      await expect(account.list({ siteId: 1 })).rejects.toThrow();
+    }
+    await expect(caller("owner").list({ siteId: 0 })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(caller("owner").list({ sectionId: -1 })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(caller("owner").list({ beforeId: 1.5 })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    state.enabled = false;
+    await expect(caller("owner").list()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(state.execute).not.toHaveBeenCalled();
+  });
   it("guards all of the new editing actions with the existing PMV2 management scope", async () => {
     const plan = { planId: 1, title: "فحص", titleEn: "Inspect", titleUr: "معائنہ", siteId: 1, sectionId: 2, teamId: 3 };
     const item = { planId: 1, itemId: 2, titleAr: "فحص", titleEn: "Inspect", titleUr: "معائنہ", recurrence: { kind: "daily" as const, startDate: "2026-11-22" } };

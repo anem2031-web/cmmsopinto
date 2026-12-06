@@ -264,7 +264,9 @@ describe("simplified PMV2 management API integration", () => {
       titleAr: "فحص الكهرباء", titleEn: "Check the electrical wiring", titleUr: "بجلی کی تاروں کی جانچ",
     });
     expect(await caller.list()).toMatchObject({ items: [{ id, state: "draft" }], nextId: null });
-    expect(await caller.list({ beforeId: id })).toEqual({ items: [], nextId: null });
+    expect(await caller.list({ beforeId: id })).toEqual({ items: [], nextId: null,
+      filterOptions: { sites: [{ id: 1, name: "الملقا" }], sections: [{ id: 2, siteId: 1, name: "فودوزو" }] },
+    });
     expect((await caller.status()).legacyExists).toBe(false);
     f.db.exec("INSERT INTO pmv2_teams(id,specialtyId,code,warehouseId,isActive) VALUES(999,999,'LEGACY',5,1)");
     expect((await caller.status()).legacyExists).toBe(true);
@@ -527,7 +529,7 @@ describe("PMV2 changes preserve execution history", () => {
       f.setDate("2026-11-02");
       const result = await f.setup.deletePlan(actor, planId);
       expect(result).toEqual({ kind: "retired", cancelledFutureTasks: 1 });
-      expect(await f.caller.list()).toEqual({ items: [], nextId: null });
+      expect(await f.caller.list()).toEqual({ items: [], nextId: null, filterOptions: { sites: [], sections: [] } });
       await expect(f.caller.get({ id: planId })).rejects.toMatchObject({ code: "NOT_FOUND" });
       await expect(f.setup.resume(actor, planId)).rejects.toThrow();
       await expect(f.setup.addItem(actor, planId, daily)).rejects.toThrow();
