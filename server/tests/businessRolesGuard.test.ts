@@ -3,6 +3,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
+import { decodeJwt } from "jose";
 import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { router, publicProcedure, protectedProcedure } from "../_core/trpc";
@@ -192,17 +193,45 @@ describe("Parent-scoped translation helpers", () => {
 
 describe("Authenticated HTTP and current-session boundary", () => {
   it.each(BUSINESS_GUARDED_ROLES)("the actual SDK rechecks persisted active status for %s", async role => {
-    const source = ast("server/_core/sdk.ts"); let method = "";
-    function find(node: ts.Node) { if (ts.isMethodDeclaration(node) && node.name.getText(source) === "authenticateRequest") method = node.getText(source); ts.forEachChild(node, find); } find(source);
+    const source = ast("server/_core/sdk.ts");
+    const declaration = source.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === "SDKServer") as ts.ClassDeclaration;
+    // Execute the production request-local wrapper together with all of its
+    // authentication/cache helpers. Extracting only the public wrapper would
+    // bypass the implementation under test or leave its `this` incomplete.
+    const members = [
+      "requestSessions", "requestUsers", "requestSessionExpirations",
+      "invalidateExpiredRequestAuthentication", "verifyRequestSession",
+      "authenticateRequest", "authenticateRequestUncached",
+    ].map(name => {
+      const member = declaration.members.find(node => node.name?.getText(source) === name);
+      if (!member) throw new Error(`Missing production SDK authentication member: ${name}`);
+      return member.getText(source);
+    });
     class SessionAuthenticationError extends Error {}
     let stored = identity(role, 1);
     const lookup = vi.fn(async () => stored);
-    const authenticate = evaluate(`async function ${method.replace(/^async\s+/, "")}`, { db: { getUserByOpenId: lookup }, COOKIE_NAME: "fixture-cookie", SessionAuthenticationError, isBusinessGuardedRole, Date, console });
-    const sdk = { parseCookies: () => new Map([["fixture-cookie", "signed-cookie"]]), verifySession: async () => ({ openId: "persisted-user" }) };
-    await expect(authenticate.call(sdk, { headers: {} })).resolves.toMatchObject({ role, isActive: 1 });
+    const ActualAuthentication = evaluate(`class { ${members.join("\n")} }`, {
+      db: { getUserByOpenId: lookup }, COOKIE_NAME: "fixture-cookie",
+      SessionAuthenticationError, isBusinessGuardedRole, decodeJwt, Date, console,
+    });
+    const sdk = new ActualAuthentication();
+    const cookie = [
+      Buffer.from(JSON.stringify({ alg: "HS256" })).toString("base64url"),
+      Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 60 })).toString("base64url"),
+      "fixture-signature",
+    ].join(".");
+    sdk.parseCookies = () => new Map([["fixture-cookie", cookie]]);
+    sdk.verifySession = vi.fn(async () => ({ openId: "persisted-user", appId: "fixture", name: "Fixture" }));
+    const firstRequest = { headers: {} };
+    await expect(sdk.authenticateRequest(firstRequest)).resolves.toMatchObject({ role, isActive: 1 });
+    await expect(sdk.authenticateRequest(firstRequest)).resolves.toMatchObject({ role, isActive: 1 });
+    expect(lookup).toHaveBeenCalledTimes(1);
     stored = identity(role, 0);
-    await expect(authenticate.call(sdk, { headers: {} })).rejects.toBeInstanceOf(SessionAuthenticationError);
+    // A new HTTP request must re-read persisted status; request-local reuse
+    // must never cache a formerly active identity across requests.
+    await expect(sdk.authenticateRequest({ headers: {} })).rejects.toBeInstanceOf(SessionAuthenticationError);
     expect(lookup).toHaveBeenCalledTimes(2);
+    expect(sdk.verifySession).toHaveBeenCalledTimes(2);
   });
   for (const name of ["requireAuthMiddleware", "makeRequireExportRole"]) {
     it.each(BUSINESS_GUARDED_ROLES)(`${name} closes audit export for %s and keeps allowed document/upload paths`, async role => {

@@ -3,7 +3,7 @@ import { isBusinessGuardedRole } from "../../shared/business-role-policy";
 import axios, { type AxiosInstance } from "axios";
 import { parse as parseCookieHeader } from "cookie";
 import type { Request } from "express";
-import { SignJWT, jwtVerify } from "jose";
+import { decodeJwt, SignJWT, jwtVerify } from "jose";
 import { dailySessionLifetimeMs, isCurrentDailySession } from "../../shared/daily-session";
 import type { User } from "../../drizzle/schema";
 import * as db from "./db";
@@ -102,6 +102,12 @@ const createOAuthHttpClient = (): AxiosInstance =>
 class SDKServer {
   private readonly client: AxiosInstance;
   private readonly oauthService: OAuthService;
+  // The quota middleware and the existing route/context guards may authenticate
+  // the same HTTP request. Share that request's in-flight work and failures;
+  // never share a verified session or user between different requests.
+  private readonly requestSessions = new WeakMap<Request, Promise<SessionPayload | null>>();
+  private readonly requestUsers = new WeakMap<Request, Promise<User>>();
+  private readonly requestSessionExpirations = new WeakMap<Request, number>();
 
   constructor(client: AxiosInstance = createOAuthHttpClient()) {
     this.client = client;
@@ -275,11 +281,54 @@ class SDKServer {
     } as GetUserInfoWithJwtResponse;
   }
 
+  private invalidateExpiredRequestAuthentication(req: Request) {
+    const expiresAt = this.requestSessionExpirations.get(req);
+    if (expiresAt !== undefined && Date.now() >= expiresAt) {
+      this.requestSessions.delete(req);
+      this.requestUsers.delete(req);
+      this.requestSessionExpirations.delete(req);
+    }
+  }
+
+  verifyRequestSession(req: Request): Promise<SessionPayload | null> {
+    this.invalidateExpiredRequestAuthentication(req);
+    let pending = this.requestSessions.get(req);
+    if (!pending) {
+      pending = Promise.resolve().then(async () => {
+        const cookies = this.parseCookies(req.headers.cookie);
+        const sessionCookie = cookies.get(COOKIE_NAME);
+        const session = await this.verifySession(sessionCookie);
+        if (session) {
+          // Read expiration only after signature and daily-boundary validation.
+          // A long-running HTTP request must not reuse its identity after exp.
+          const expiration = decodeJwt(sessionCookie!).exp;
+          if (typeof expiration !== "number" || !Number.isFinite(expiration)) return null;
+          if (this.requestSessions.get(req) === pending) {
+            this.requestSessionExpirations.set(req, expiration * 1000);
+          }
+        }
+        return session;
+      });
+      this.requestSessions.set(req, pending);
+    }
+    return pending;
+  }
+
   async authenticateRequest(req: Request): Promise<User> {
+    this.invalidateExpiredRequestAuthentication(req);
+    let pending = this.requestUsers.get(req);
+    if (!pending) {
+      pending = this.authenticateRequestUncached(req);
+      this.requestUsers.set(req, pending);
+    }
+    return pending;
+  }
+
+  private async authenticateRequestUncached(req: Request): Promise<User> {
     // Regular authentication flow
     const cookies = this.parseCookies(req.headers.cookie);
     const sessionCookie = cookies.get(COOKIE_NAME);
-    const session = await this.verifySession(sessionCookie);
+    const session = await this.verifyRequestSession(req);
 
     if (!session) {
       throw new SessionAuthenticationError("Invalid session cookie");

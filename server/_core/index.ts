@@ -41,10 +41,11 @@ import { runSlaOverduePushJob } from "../jobs/sla-overdue-push";
 import { runBackupCleanupJob } from "../jobs/backup-cleanup";
 import { runConstructionAutomation } from "../jobs/construction-automation";
 import {
-  API_RATE_LIMIT,
   SESSION_CHECK_RATE_LIMIT,
   isDedicatedSessionCheckRequest,
+  parseApiQuotaUserId,
 } from "./rate-limit-policy";
+import { createApiQuotaMiddleware } from "./api-quota";
 import { getDb, getTicketById } from "./db";
 import { generatePMWorkOrderPDF } from "../services/pdf/pmWorkOrderPdfService";
 import { generateTicketPDF, type TicketPdfDocumentType } from "../services/pdf/ticketPdfService";
@@ -234,6 +235,8 @@ async function startServer() {
   // Redis store إذا كان REDIS_URL متاحاً، وإلا in-memory fallback
   // ============================================================
   let redisStoreForApi: RedisStore | undefined;
+  let redisStoreForApiSubject: RedisStore | undefined;
+  let redisStoreForApiGroups: RedisStore | undefined;
   let redisStoreForAuth: RedisStore | undefined;
   let redisStoreForSessionCheck: RedisStore | undefined;
   if (env.REDIS_URL) {
@@ -248,7 +251,17 @@ async function startServer() {
         redisStoreForApi = new RedisStore({
           // @ts-expect-error - Known issue: the `call` function is not present in @types/ioredis
           sendCommand: (...args: string[]) => redisClient.call(...args),
-          prefix: "rl:api:",
+          prefix: "rl:api:anonymous:v1:",
+        });
+        redisStoreForApiSubject = new RedisStore({
+          // @ts-expect-error - Known issue: the `call` function is not present in @types/ioredis
+          sendCommand: (...args: string[]) => redisClient.call(...args),
+          prefix: "rl:api:subject:v1:",
+        });
+        redisStoreForApiGroups = new RedisStore({
+          // @ts-expect-error - Known issue: the `call` function is not present in @types/ioredis
+          sendCommand: (...args: string[]) => redisClient.call(...args),
+          prefix: "rl:api:groups:v1:",
         });
         redisStoreForAuth = new RedisStore({
           // @ts-expect-error - Known issue: the `call` function is not present in @types/ioredis
@@ -286,14 +299,35 @@ async function startServer() {
       res.status(429).json({ error: "تم تجاوز الحد الأقصى للطلبات. يرجى المحاولة لاحقاً" });
     };
 
-  const apiLimiter = rateLimit({
-    ...API_RATE_LIMIT,
-    standardHeaders: true,
-    legacyHeaders: false,
-    keyGenerator: (req) => ipKeyGenerator(req.ip ?? req.socket.remoteAddress ?? ''),
-    skip: (req) => isDedicatedSessionCheckRequest(req.method, req.originalUrl),
-    handler: rateLimitHandler("api"),
-    ...(redisStoreForApi ? { store: redisStoreForApi } : {}),
+  const majedQuotaUserId = parseApiQuotaUserId(process.env.API_QUOTA_MAJED_USER_ID);
+  if (majedQuotaUserId === undefined) {
+    console.warn("[RateLimit] API_QUOTA_MAJED_USER_ID is not set; the reserved warehouse allocation remains unassigned");
+  }
+  const apiLimiter = createApiQuotaMiddleware({
+    majedUserId: majedQuotaUserId,
+    verifySession: req => sdk.verifyRequestSession(req),
+    authenticate: req => sdk.authenticateRequest(req),
+    isSessionAuthenticationError,
+    stores: {
+      anonymous: redisStoreForApi,
+      subject: redisStoreForApiSubject,
+      groups: redisStoreForApiGroups,
+    },
+    onBlocked: (req, _res, quotaGroup) => {
+      console.warn("[RateLimit] Request blocked", {
+        scope: "api",
+        quotaGroup,
+        method: req.method,
+        path: req.originalUrl.split("?", 1)[0],
+        clientKey: clientKeyHash(req),
+      });
+    },
+    onAuthenticationUnavailable: req => {
+      console.warn("[RateLimit] Identity unavailable; preserving route authentication", {
+        method: req.method,
+        path: req.originalUrl.split("?", 1)[0],
+      });
+    },
   });
 
   const sessionCheckLimiter = rateLimit({
