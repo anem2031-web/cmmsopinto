@@ -79,6 +79,15 @@ async function sendToSubscriptions(
 
   await Promise.allSettled(
     subscriptions.map(async (sub) => {
+      // Missing local data is not a provider 404/410. Do not delete the row:
+      // valid existing keys must survive a mapping/registration problem.
+      if (!sub || typeof sub.endpoint !== "string" || !sub.endpoint.trim()
+        || typeof sub.p256dh !== "string" || !sub.p256dh.trim()
+        || typeof sub.auth !== "string" || !sub.auth.trim()) {
+        failed++;
+        console.warn("[WebPush] Skipped subscription with incomplete registration data; no request sent and no subscription deleted.");
+        return;
+      }
       try {
         const response = await webpush.sendNotification(
           { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },

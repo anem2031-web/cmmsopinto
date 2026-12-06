@@ -9,8 +9,8 @@ export const pushRouter = router({
 
   subscribe: protectedProcedure.input(z.object({
     endpoint: z.string().url(),
-    p256dh: z.string(),
-    auth: z.string(),
+    p256dh: z.string().refine(key => key.trim().length > 0, { message: "بيانات تفعيل الإشعارات غير مكتملة. أعد تفعيل الإشعارات." }),
+    auth: z.string().refine(key => key.trim().length > 0, { message: "بيانات تفعيل الإشعارات غير مكتملة. أعد تفعيل الإشعارات." }),
     userAgent: z.string().optional(),
   })).mutation(async ({ input, ctx }) => {
     await db.savePushSubscription({

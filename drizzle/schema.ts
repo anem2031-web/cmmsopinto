@@ -2381,7 +2381,8 @@ export const pushSubscriptions = mysqlTable("push_subscriptions", {
 	id: int().autoincrement().notNull(),
 	userId: int().notNull(),
 	endpoint: text().notNull(),
-	p256Dh: text().notNull(),
+	// Standard Web Push property; retain the existing SQL column identifier.
+	p256dh: text("p256Dh").notNull(),
 	auth: text().notNull(),
 	userAgent: text(),
 	createdAt: timestamp({ mode: 'string' }).default('CURRENT_TIMESTAMP').notNull(),
