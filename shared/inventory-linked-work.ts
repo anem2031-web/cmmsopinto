@@ -1,6 +1,7 @@
 export type LinkedWork = {
   kind: "ticket" | "pmv2";
   reference: string;
+  ticketId?: number;
   quantity: number | null;
   unit: string;
   warehouseId: number;

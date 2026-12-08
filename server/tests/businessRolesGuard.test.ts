@@ -105,6 +105,19 @@ describe.each(BUSINESS_GUARDED_ROLES)("Central enforcement for %s", role => {
 });
 
 describe("Preserved action boundaries", () => {
+  it("allows warehouse to list, inspect and create standalone tickets", () => {
+    const user = identity("warehouse");
+    for (const page of ["/tickets", "/tickets/new", "/tickets/200"]) expect(canRoleAccessPath(user.role, page)).toBe(true);
+    expect(canRoleAccessPath(user.role, "/tickets/inbox")).toBe(false);
+    for (const path of ["tickets.listPaginated", "tickets.getById", "tickets.items", "tickets.history", "tickets.departmentPlan"])
+      expect(() => assertBusinessRpc(user, "query", path)).not.toThrow();
+    expect(() => assertBusinessRpc(user, "mutation", "tickets.create", { title: "New ticket" })).not.toThrow();
+    for (const input of [{ fromIdeaId: 1 }, { pmv2TaskItemId: 1 }])
+      expect(() => assertBusinessRpc(user, "mutation", "tickets.create", input)).toThrow();
+    for (const path of ["tickets.update", "tickets.delete", "tickets.submitForTriage", "tickets.assign", "tickets.approve", "tickets.confirmCompletion", "tickets.close"])
+      expect(() => assertBusinessRpc(user, "mutation", path)).toThrow();
+  });
+
   it("grants senior management warehouse oversight without warehouse execution", () => {
     const oversightPages = [
       "/inventory", "/inventory-operations", "/inventory-settlement-review",

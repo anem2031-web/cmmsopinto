@@ -11,7 +11,6 @@ const ROLES_DENIED_FROM_TICKETS = [
   APP_ROLE.GATE_SECURITY,
   APP_ROLE.ACCOUNTANT,
   APP_ROLE.PURCHASE_MANAGER,
-  APP_ROLE.WAREHOUSE,
   APP_ROLE.FOOD_WAREHOUSE_MANAGER,
   APP_ROLE.FOOD_WAREHOUSE_ASSISTANT,
 ];
@@ -286,6 +285,7 @@ export function isTicketReadOnlyForUser(
   user: TicketAccessUser,
   ticket: TicketVisibilitySubject,
 ): boolean {
+  if (user.role === APP_ROLE.WAREHOUSE) return true;
   if (ticket.maintenanceResponsibleDepartment === MAINTENANCE_RESPONSIBLE_DEPARTMENT.IT) {
     if ([APP_ROLE.OWNER, APP_ROLE.ADMIN].includes(user.role as any)) return false;
     // IT manager owns the routed ticket structurally; workflow mutations themselves

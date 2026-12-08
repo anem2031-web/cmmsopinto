@@ -103,7 +103,7 @@ export default function GeneralTicketsList() {
   const isCreatorRestrictedManager = !!user && (MAINTENANCE_MANAGER_FAMILY as readonly string[]).includes(user.role);
   const canDelete = user && ["owner", "admin"].includes(user.role);
   const canEditTicketRow = (ticket: any) => {
-    if (!user || !isTicketEditableBeforeTriage(ticket.status)) return false;
+    if (!user || user.role === APP_ROLE.WAREHOUSE || !isTicketEditableBeforeTriage(ticket.status)) return false;
     const isReporter = ticket.reportedById === user.id;
     return (isEditAdminOverride || isReporter) && (!isCreatorRestrictedManager || isReporter);
   };
@@ -219,7 +219,7 @@ export default function GeneralTicketsList() {
           <p className="text-sm text-muted-foreground mt-1">{t.tickets.description}</p>
         </div>
         <div className="flex gap-2 flex-wrap">
-          <ExportButton endpoint="tickets" filename="tickets" />
+          {user?.role !== APP_ROLE.WAREHOUSE && <ExportButton endpoint="tickets" filename="tickets" />}
           <Button onClick={() => setLocation("/tickets/new")} className="gap-2">
             <Plus className="w-4 h-4" />
             {t.tickets.createNew}

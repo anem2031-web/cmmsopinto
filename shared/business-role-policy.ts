@@ -84,6 +84,7 @@ const seniorCatalogMutations = [
   ...paths("catalog.importExport", "exportExcel exportItemsExcel exportTaxonomyTreeExcel importPreview importCommit"),
 ];
 const warehouseQueries = [
+  "tickets.listPaginated",
   ...paths("warehouseRequestDocuments", "list detail"),
   ...paths("purchaseSpecifications", "status rejectedReturns rejectedReturnSource"),
   ...paths("supplierReturns", "status list delegates valuePreview"),
@@ -130,6 +131,7 @@ const warehouseOversightQueries = [
   ...paths("purchaseOrders", "searchItemNames trackItem"),
 ];
 const warehouseMutations = [
+  "tickets.create",
   "warehouseRequestDocuments.recordPrint",
   ...paths("supplierReturns", "create command confirmRefund"),
   "externalMaintenance.returnForRouteReview",
@@ -206,7 +208,7 @@ export function businessRpcAllowed(user: BusinessIdentity | null | undefined, ty
 
 const commonPages = new Set(["/", "/notifications", "/improvement-ideas", "/purchase-orders", "/purchase-orders/new", "/documents", "/inventory/reports", "/inventory/reconciliation",
   "/inventory/reports/stock-balance", "/inventory/reports/movements", "/inventory/reports/valuation", "/inventory/reports/analytics"]);
-const warehousePages = new Set(["/inventory", "/inventory-operations", "/warehouse/receive-v2", "/warehouse/return", "/warehouse/returns", "/warehouse/transfer", "/warehouse/issue", "/warehouses", "/purchase-cycle", "/external-maintenance", "/item-tracker", "/users", "/catalog", "/operational-issues", "/maintenance-team-tickets", "/scheduled-maintenance/warehouse-requests"]);
+const warehousePages = new Set(["/tickets", "/tickets/new", "/inventory", "/inventory-operations", "/warehouse/receive-v2", "/warehouse/return", "/warehouse/returns", "/warehouse/transfer", "/warehouse/issue", "/warehouses", "/purchase-cycle", "/external-maintenance", "/item-tracker", "/users", "/catalog", "/operational-issues", "/maintenance-team-tickets", "/scheduled-maintenance/warehouse-requests"]);
 const warehouseOversightPages = new Set(["/external-maintenance", "/inventory", "/inventory-operations", "/warehouse/returns", "/warehouse/transfer", "/warehouse/issue", "/warehouses", "/item-tracker", "/scheduled-maintenance/warehouse-requests"]);
 const managementPages = new Set(["/tickets", "/tickets/inbox", "/tickets/new", "/reports", "/reports/technicians", "/reports/purchase-cycle", "/reports/maintenance-cycle", "/reports/section-report", "/reports/preventive", "/inspection-dashboard", "/ai-assistant"]);
 export function businessPageAllowed(role: BusinessRole, rawPath: string): boolean {

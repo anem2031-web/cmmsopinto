@@ -72,6 +72,8 @@ const ids = (values: number[]) =>
 // not a conversion or an authorization to change a real unit.
 const quoteUnit = (value: unknown) =>
   value == null || value === "" || value === "—" ? null : value;
+const blocksAccountingReview = (status: string) =>
+  ["draft", "closed", "rejected", "revision_needed"].includes(status);
 export class UnifiedBundleApprovalService {
   constructor(private ports: UnifiedApprovalPorts) {}
   private role(actor: Actor, stage?: Stage) {
@@ -137,10 +139,8 @@ export class UnifiedBundleApprovalService {
     );
     if (orders.length !== poIds.length) no("أحد طلبات الحزمة غير موجود");
     const guard = await this.ports.readGuard(actor, orders);
-    // The accountant's ordinary PO visibility ends at pending_accounting.
-    // A committed decision may only be read/replayed by its exact approver in
-    // this DPB scope. Keep every other parent/identity check and the central
-    // guard; this projection must never escape to PO lists or new decisions.
+    // The parent can be partially purchased while a separate batch still needs accounting.
+    // Any stage projection is local to these verified bundle members.
     const ownCommittedAccounting =
       (actor.role === "accountant" || actor.role === "senior_management" && requestedStage === "accounting") &&
       Number(root.accountingApprovedById) === actor.id &&
@@ -161,7 +161,16 @@ export class UnifiedBundleApprovalService {
     const earlySeniorAccounting = actor.role === "senior_management" && requestedStage !== "management" && root.status === "pending_accounting";
     const emergencyAccounting = emergency && actor.role === "accountant" && requestedStage !== "management" &&
       ["awaiting_receipt", "pending_accounting"].includes(root.status);
-    const scopedPhase = emergencyAccounting ? "pending_accounting" : ownCommittedAccounting
+    const ordinaryAccounting = !emergency && actor.role === "accountant" &&
+      requestedStage !== "management" && root.status === "pending_accounting" &&
+      orders.some(order => order.status !== "pending_accounting");
+    const competingAccountingDecision = lock && requestedStage === "accounting" && !emergency &&
+      ["accountant", "senior_management"].includes(actor.role) && root.status !== "pending_accounting" &&
+      Number(root.accountingApprovedById) > 0 && Number(root.accountingApprovedById) !== actor.id &&
+      !!root.accountingApprovedAt && !!root.accountingOperationKey && !!root.accountingRequestHash;
+    const scopedPhase = competingAccountingDecision
+      ? actor.role === "senior_management" ? "pending_management" : "pending_accounting"
+      : ordinaryAccounting || emergencyAccounting ? "pending_accounting" : ownCommittedAccounting
       ? actor.role === "senior_management" ? "pending_management" : "pending_accounting"
       : managementScope
         ? "pending_management"
@@ -332,17 +341,26 @@ export class UnifiedBundleApprovalService {
     );
     if (batchItems.some(row => !itemIds.includes(Number(row.id))))
       no("إحدى الدفعات تضم صنفًا خارج حزمة التسعير");
-    if (earlySeniorAccounting) {
+    if (earlySeniorAccounting || ordinaryAccounting) {
       if (root.accountingApprovedAt || root.accountingApprovedById || root.managementApprovedAt || root.managementApprovedById
-        || orders.some(order => ["draft", "closed", "rejected", "revision_needed"].includes(order.status))
+        || orders.some(order => blocksAccountingReview(order.status))
         || batches.some(batch => !["pending_accounting", "rejected"].includes(batch.status))
         || submissions.some(submission => !["pending_accounting", "rejected"].includes(submission.status))) {
         no("تغيرت مرحلة حزمة الحسابات أو إحدى معاملاتها المرتبطة");
       }
     }
+    if (ordinaryAccounting) {
+      const pendingBatches = new Set(batches.filter(batch => batch.status === "pending_accounting").map(batch => Number(batch.id)));
+      const active = items.filter(item => !["rejected", "cancelled"].includes(item.status));
+      if (!active.length || active.some(item => item.status !== "estimated" || !pendingBatches.has(Number(item.batchId)))) {
+        no("لا توجد مطابقة بين أصناف الحزمة الحالية والدفعات التي تنتظر اعتماد الحسابات");
+      }
+    }
     // Only after validating the entire actual bundle may its local visibility
     // projection reach the existing PO guard. The actor identity is unchanged.
     for (const order of orders) guard(scopedPhase ? { ...order, status: scopedPhase } : order);
+    // A competing submit gets a conflict only. It cannot read the committed detail or repeat its effects.
+    if (competingAccountingDecision) no("سبق اعتماد الحزمة في مرحلة الحسابات. حدّث القائمة لعرض حالتها الحالية.");
     return {
       root,
       snapshot,
@@ -410,6 +428,32 @@ export class UnifiedBundleApprovalService {
       if (!currentActor || currentActor.role !== actor.role || Number(currentActor.isActive) !== 1) no("الحساب غير نشط أو تغير دوره", "FORBIDDEN");
     }
     const emergencyTables = await emergencyPurchaseTablesAvailable(database);
+    const accountantQueue = actor.role === "accountant" && stage === "pending_accounting";
+    // Validate a mixed parent against its own linked pricing batch before pagination.
+    // Native accounting parents retain the existing cancelled-bundle closeout path.
+    const ordinaryAccountingFilter = accountantQueue ? sql`
+      AND EXISTS (SELECT 1 FROM users u WHERE u.id=${actor.id} AND u.role='accountant' AND u.isActive=1)
+      AND (${emergencyTables ? sql`d.bundleId IS NOT NULL OR` : sql``}
+        NOT EXISTS (SELECT 1 FROM delegate_pricing_bundle_batches l JOIN purchase_orders p ON p.id=l.purchaseOrderId
+          WHERE l.bundleId=a.bundleId AND p.status<>'pending_accounting')
+        OR (a.accountingApprovedById IS NULL AND a.accountingApprovedAt IS NULL
+          AND a.managementApprovedById IS NULL AND a.managementApprovedAt IS NULL
+          AND NOT EXISTS (SELECT 1 FROM delegate_pricing_bundle_batches l
+            JOIN po_pricing_batches pb ON pb.id=l.pricingBatchId
+            JOIN purchase_orders p ON p.id=l.purchaseOrderId
+            LEFT JOIN purchase_package_submissions s ON s.id=l.purchasePackageSubmissionId
+            WHERE l.bundleId=a.bundleId AND (p.status IN ('draft','closed','rejected','revision_needed')
+              OR pb.submittedById IS NULL OR pb.submittedById<>b.delegateId
+              OR (l.purchasePackageSubmissionId IS NOT NULL AND (s.status IS NULL OR s.status NOT IN ('pending_accounting','rejected')))))
+          AND EXISTS (SELECT 1 FROM delegate_pricing_bundle_items m JOIN purchase_order_items i ON i.id=m.purchaseOrderItemId
+            WHERE m.bundleId=a.bundleId AND m.removedAt IS NULL AND i.status='estimated')
+          AND NOT EXISTS (SELECT 1 FROM delegate_pricing_bundle_items m
+            JOIN purchase_order_items i ON i.id=m.purchaseOrderItemId
+            LEFT JOIN delegate_pricing_bundle_batches l ON l.bundleId=m.bundleId AND l.purchaseOrderId=i.purchaseOrderId
+            LEFT JOIN po_pricing_batches pb ON pb.id=l.pricingBatchId
+            WHERE m.bundleId=a.bundleId AND m.removedAt IS NULL AND i.status NOT IN ('rejected','cancelled')
+              AND (i.status<>'estimated' OR i.batchId IS NULL OR i.batchId<>l.pricingBatchId
+                OR i.delegateId IS NULL OR i.delegateId<>b.delegateId OR pb.status<>'pending_accounting'))))` : sql``;
     const exposeProgress = emergencyTables && !earlySeniorAccounting && (stage === null || stage === "pending_accounting");
     const wantedStage = stage ? sql`a.status=${stage}` : sql`a.status IN ('pending_accounting','pending_management')`;
     const progress = exposeProgress ? sql`OR (a.status='awaiting_receipt' AND d.receivedItemCount>0)` : sql``;
@@ -420,6 +464,7 @@ export class UnifiedBundleApprovalService {
       FROM delegate_pricing_bundle_approvals a JOIN delegate_pricing_bundles b ON b.id=a.bundleId
       ${emergencyTables ? sql`LEFT JOIN emergency_pricing_bundles d ON d.bundleId=a.bundleId` : sql``}
       WHERE a.bundleId>${afterId} AND (${wantedStage} ${progress})
+      ${ordinaryAccountingFilter}
       ${emergencyTables ? sql`AND d.cancelledAt IS NULL ${earlySeniorAccounting ? sql`AND d.bundleId IS NULL` : sql``}` : sql``}
       AND ${earlySeniorAccounting ? sql`a.accountingApprovedById IS NULL AND a.accountingApprovedAt IS NULL AND a.managementApprovedById IS NULL AND a.managementApprovedAt IS NULL` : sql`1=1`}
       AND ${actor.role === "senior_management" && !earlySeniorAccounting ? sql`a.accountingApprovedById IS NOT NULL AND a.accountingApprovedAt IS NOT NULL` : sql`1=1`}
@@ -462,9 +507,9 @@ export class UnifiedBundleApprovalService {
         for (const member of members) {
           const order = byId.get(Number(member.purchaseOrderId));
           if (!order) return false;
-          if (earlySeniorAccounting && ["draft", "closed", "rejected", "revision_needed"].includes(order.status)) return false;
+          if (earlySeniorAccounting && blocksAccountingReview(order.status)) return false;
           const scoped = actor.role === "senior_management" ? "pending_management"
-            : parent.emergencyBundleId && actor.role === "accountant" ? "pending_accounting" : null;
+            : accountantQueue ? "pending_accounting" : null;
           guard(scoped ? { ...order, status: scoped } : order);
         }
         return true;
@@ -754,38 +799,27 @@ export class UnifiedBundleApprovalService {
           item => !["rejected", "cancelled"].includes(item.status)
         );
         const routedOrder = allItems.some(isRoutedPurchaseItem);
-        let status = routedOrder ? deriveRoutedPurchaseOrderStage(order.status, allItems, pending) : order.status;
-        if (!routedOrder) {
-        if (!activeAll.length) status = "rejected";
-        else if (pending.some(row => row.status === "pending_accounting"))
+        const delivered = (item: any) => ["delivered_to_warehouse", "delivered_to_requester"].includes(item.status);
+        const purchased = (item: any) => item.status === "purchased" || delivered(item);
+        let status = order.status;
+        if (order.status === "partial_purchase" && activeAll.some(purchased)) {
+          // A decision on the remaining batch must preserve progress on the other items.
+          if (activeAll.every(delivered)) status = "received";
+          else if (activeAll.every(purchased)) status = "purchased";
+        } else if (routedOrder) {
+          status = deriveRoutedPurchaseOrderStage(order.status, allItems, pending);
+        } else if (!activeAll.length) {
+          status = "rejected";
+        } else if (pending.some(row => row.status === "pending_accounting")) {
           status = "pending_accounting";
-        else if (pending.length) status = "pending_management";
-        else if (
-          ["pending_accounting", "pending_management"].includes(order.status)
-        ) {
-          if (activeAll.every(item => item.status === "delivered_to_warehouse"))
-            status = "received";
-          else if (
-            activeAll.every(item =>
-              ["purchased", "delivered_to_warehouse"].includes(item.status)
-            )
-          )
-            status = "purchased";
-          else if (
-            activeAll.some(item =>
-              ["purchased", "delivered_to_warehouse"].includes(item.status)
-            )
-          )
-            status = "partial_purchase";
-          else if (
-            activeAll.some(
-              item =>
-                !item.batchId && ["pending", "estimated"].includes(item.status)
-            )
-          )
-            status = "pending_estimate";
+        } else if (pending.length) {
+          status = "pending_management";
+        } else if (["pending_accounting", "pending_management"].includes(order.status)) {
+          if (activeAll.every(delivered)) status = "received";
+          else if (activeAll.every(purchased)) status = "purchased";
+          else if (activeAll.some(purchased)) status = "partial_purchase";
+          else if (activeAll.some(item => !item.batchId && ["pending", "estimated"].includes(item.status))) status = "pending_estimate";
           else status = "approved";
-        }
         }
         if (status !== order.status)
           await tx.execute(

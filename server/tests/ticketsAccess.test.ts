@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 vi.mock("../_core/db", () => ({}));
-import { isTicketVisible, assertTicketVisible, isRoleDeniedFromTickets } from "../routers/tickets/tickets.access";
+import { isTicketVisible, assertTicketVisible, isRoleDeniedFromTickets, isTicketReadOnlyForUser } from "../routers/tickets/tickets.access";
 
 // ══════════════════════════════════════════════════════════════════════════
 // اختبارات حارس رؤية البلاغات — يطابق نطاق list()/listPaginated حرفيًا
@@ -78,7 +78,7 @@ describe("باقي الأدوار — بلا تقييد (مطابقة حرفية
 
 describe("🔒 الأدوار المحجوبة عن البلاغات بالواجهة — ممنوعة الآن بالخادم أيضًا", () => {
   const denied = [
-    "accountant", "purchase_manager", "warehouse", "gate_security",
+    "accountant", "purchase_manager", "gate_security",
     "food_warehouse_manager", "food_warehouse_assistant",
   ];
   for (const role of denied) {
@@ -94,6 +94,15 @@ describe("🔒 الأدوار المحجوبة عن البلاغات بالوا�
     for (const role of ["operator", "technician", "maintenance_manager", "general_maintenance_manager", "construction_procurement_manager", "supervisor", "delegate", "senior_management", "executive_director", "owner", "admin"]) {
       expect(isRoleDeniedFromTickets(role)).toBe(false);
     }
+  });
+});
+
+describe("warehouse ticket access", () => {
+  it.each([10, 20, 999])("allows reading but keeps existing tickets read-only for user %i", id => {
+    const user = { id, role: "warehouse" };
+    expect(isRoleDeniedFromTickets(user.role)).toBe(false);
+    expect(isTicketVisible(user, ticket())).toBe(true);
+    expect(isTicketReadOnlyForUser(user, ticket())).toBe(true);
   });
 });
 

@@ -1,4 +1,6 @@
 import { Fragment, useState, type ReactNode } from "react";
+import { Link } from "wouter";
+import type { LinkedWork } from "@shared/inventory-linked-work";
 import { trpc } from "@/lib/trpc";
 import { getCatalogInventoryText } from "@/i18n/catalogInventory";
 import { getCatalogError } from "@/i18n/catalogUi";
@@ -172,9 +174,11 @@ export function InventoryBooks({
   dateTo,
   layout = "cards",
   showLinkedWork = false,
+  linkTicketDetails = false,
 }: {
   layout?: "cards" | "table";
   showLinkedWork?: boolean;
+  linkTicketDetails?: boolean;
   nodeIds?: number[];
   sort?: "name" | "recent" | "quantity";
   dateFrom?: string;
@@ -379,8 +383,10 @@ export function InventoryBooks({
                     </td>
                     {showLinkedWork && (
                       <td className={`px-2 py-2 align-middle text-center ${onFifo ? "border-e" : ""}`}>
-                        {(book.linkedWork || []).length ? (book.linkedWork || []).map((link: any, i: number) => (
-                          <div key={i} className="text-xs leading-5">{link.kind === "ticket" ? "بلاغ" : "PMV2"} <b dir="ltr">{link.reference}</b>{link.quantity == null ? " — الكمية تحتاج مراجعة" : ` — ${link.quantity} ${link.unit}`}</div>
+                        {(book.linkedWork || []).length ? (book.linkedWork || []).map((link: LinkedWork, i: number) => (
+                          <div key={i} className="text-xs leading-5">{link.kind === "ticket" ? "بلاغ" : "PMV2"} {linkTicketDetails && link.kind === "ticket" && link.ticketId ? (
+                            <Link href={`/tickets/${link.ticketId}`} className="font-bold text-primary underline"><bdi dir="ltr">{link.reference}</bdi></Link>
+                          ) : <b dir="ltr">{link.reference}</b>}{link.quantity == null ? " — الكمية تحتاج مراجعة" : ` — ${link.quantity} ${link.unit}`}</div>
                         )) : "—"}
                       </td>
                     )}

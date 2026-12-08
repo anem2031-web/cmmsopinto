@@ -179,7 +179,7 @@ export function TicketWarehouseMaterialCard({
           <p className="text-xs text-muted-foreground">
             <a
               className="text-primary hover:underline"
-              href={`/tickets/${a.ticketId}`}
+              href={`/tickets/${a.ticketId}?view=material`}
             >
               {a.ticketNumber}
             </a>{" "}

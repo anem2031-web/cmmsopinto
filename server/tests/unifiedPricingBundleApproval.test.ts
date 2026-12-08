@@ -258,10 +258,208 @@ function fixture(emergency = false) {
     stageGuard,
   };
 }
+const realVisibility = (f: ReturnType<typeof fixture>) => f.guards.mockImplementation(async actor => po => assertPOVisible({ role: actor.role, userId: actor.id }, po));
+const caller = (f: ReturnType<typeof fixture>, user: any = management) => router({ delegatePricingBundles: createPricingBundlesRouter({ database: async () => f.database, unified: f.ports } as any, () => true) })
+  .createCaller({ user, req: { headers: {} }, res: {} } as any).delegatePricingBundles;
+
+describe("Ordinary DPB accounting with partially purchased parent orders", () => {
+  function partialFixture(routed = false) {
+    const f = fixture();
+    realVisibility(f);
+    f.memory.exec(`
+      UPDATE purchase_orders SET status='partial_purchase' WHERE id=103;
+      UPDATE po_pricing_batches SET status='approved' WHERE id=99;
+      UPDATE purchase_order_items SET status='purchased' WHERE id=99;
+    `);
+    if (routed) {
+      f.memory.exec(`
+        ALTER TABLE purchase_order_items ADD COLUMN reviewRole TEXT;
+        ALTER TABLE purchase_order_items ADD COLUMN reviewedById INTEGER;
+        ALTER TABLE purchase_order_items ADD COLUMN reviewedAt TEXT;
+        UPDATE purchase_order_items SET reviewRole='construction_procurement_manager',
+          reviewedById=23,reviewedAt='2026-10-30' WHERE purchaseOrderId=103;
+      `);
+    }
+    return f;
+  }
+
+  function singleRemainingItemFixture() {
+    const f = fixture();
+    realVisibility(f);
+    f.snapshot.rows = [f.snapshot.rows[0]];
+    f.snapshot.signatures = [f.snapshot.signatures[0]];
+    f.memory.prepare("UPDATE delegate_pricing_bundles SET snapshotJson=? WHERE id=24").run(JSON.stringify(f.snapshot));
+    f.memory.exec(`
+      DELETE FROM delegate_pricing_bundle_items WHERE bundleId=24 AND purchaseOrderItemId<>1;
+      DELETE FROM delegate_pricing_bundle_batches WHERE bundleId=24 AND purchaseOrderId<>101;
+      UPDATE purchase_orders SET status='partial_purchase' WHERE id=101;
+      INSERT INTO po_pricing_batches(id,purchaseOrderId,batchNumber,submittedById,status,itemCount,
+        totalEstimatedCost,accountingApprovedById,managementApprovedById)
+        VALUES(50,101,1,11,'approved',3,'30',7,8),(51,101,2,11,'approved',2,'20',7,8);
+      INSERT INTO purchase_order_items(id,purchaseOrderId,batchId,delegateId,itemName,quantity,estimatedTotalCost,status)
+        VALUES(501,101,50,11,'Material A',1,'10','delivered_to_warehouse'),
+              (502,101,50,11,'Material B',1,'10','delivered_to_warehouse'),
+              (503,101,50,11,'Material C',1,'10','delivered_to_warehouse'),
+              (504,101,51,11,'Material D',1,'10','delivered_to_warehouse'),
+              (505,101,51,11,'Material E',1,'10','delivered_to_warehouse'),
+              (506,101,NULL,11,'Cancelled material',1,NULL,'cancelled');
+    `);
+    return f;
+  }
+
+  it.each([
+    { decision: "accept", rootStatus: "pending_management", orderStatus: "partial_purchase", itemStatus: "estimated" },
+    { decision: "reject", rootStatus: "rejected", orderStatus: "received", itemStatus: "rejected" },
+  ])("lets accounting $decision the last estimated item alongside five delivered items and one cancellation", async expected => {
+    const f = singleRemainingItemFixture();
+    const rpc = caller(f, accountant);
+    const siblings = () => f.memory.prepare("SELECT * FROM purchase_order_items WHERE purchaseOrderId=101 AND id<>1 ORDER BY id").all();
+    const previousBatches = () => f.memory.prepare("SELECT * FROM po_pricing_batches WHERE purchaseOrderId=101 AND id<>11 ORDER BY id").all();
+    const beforeItems = siblings(), beforeBatches = previousBatches();
+    expect(beforeItems).toHaveLength(6);
+    expect(beforeBatches).toHaveLength(2);
+    expect((await rpc.approvalQueue()).items).toMatchObject([{ id: 24, orderIds: [101], batchIds: [11] }]);
+    const detail = await rpc.approvalDetail({ id: 24 });
+    expect(detail.items).toMatchObject([{ id: 1, currentStatus: "estimated" }]);
+    const decision = expected.decision === "accept" ? input() : {
+      ...input(), custodyBalance: undefined, rejections: [{ itemId: 1, reason: "The remaining quote was rejected" }],
+    };
+    await expect(rpc.approveAccounting(decision)).resolves.toMatchObject({ status: expected.rootStatus, revision: 1, effectsDone: true });
+    expect(f.get("purchase_orders", 101).status).toBe(expected.orderStatus);
+    expect(f.get("purchase_order_items", 1).status).toBe(expected.itemStatus);
+    expect(f.get("po_pricing_batches", 11)).toMatchObject({ status: expected.rootStatus, accountingApprovedById: 7 });
+    expect(siblings()).toEqual(beforeItems);
+    expect(previousBatches()).toEqual(beforeBatches);
+  });
+
+  it("returns a conflict to the accountant who opened the bundle before senior management signed it", async () => {
+    const f = singleRemainingItemFixture();
+    const rpc = caller(f, accountant);
+    const opened = await rpc.approvalDetail({ id: 24, stage: "accounting" });
+    expect(opened.status).toBe("pending_accounting");
+    await expect(caller(f, management).approveAccounting(input(2))).resolves.toMatchObject({ status: "pending_management", revision: 1 });
+    const committed = f.get("delegate_pricing_bundle_approvals");
+    expect(committed.accountingApprovedById).toBe(management.id);
+
+    await expect(rpc.approveAccounting({ ...input(), revision: opened.revision })).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(rpc.approvalDetail({ id: 24, stage: "accounting" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(rpc.resumeApproval({ id: 24, stage: "accounting" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect((await rpc.approvalQueue()).items).toEqual([]);
+    expect(f.get("delegate_pricing_bundle_approvals")).toEqual(committed);
+    expect(f.finish).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("approves only the pending bundle and preserves the partial order through both stages (routed=%s)", async routed => {
+    const f = partialFixture(routed);
+    const rpc = caller(f, accountant);
+    const sibling = f.get("purchase_order_items", 99);
+    const oldBatch = f.get("po_pricing_batches", 99);
+    const partialOrder = f.get("purchase_orders", 103);
+
+    expect(() => assertPOVisible({ role: accountant.role, userId: accountant.id }, partialOrder)).toThrow();
+    await expect(assertLegacyApprovalOutsideUnifiedBundle(f.database, { poId: 103 })).rejects.toThrow(f.snapshot.number);
+    expect((await rpc.approvalQueue()).items.map(row => row.id)).toEqual([24]);
+    expect((await rpc.approvalQueue({ stage: "accounting" })).items[0]).toMatchObject({
+      id: 24, status: "pending_accounting", batchIds: [11, 12, 13], submissionIds: [10, 20],
+    });
+    const detail = await rpc.approvalDetail({ id: 24 });
+    expect(detail.approvalStage).toBe("accounting");
+    expect(detail.items.map((item: { id: number }) => item.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    await expect(rpc.approveAccounting({
+      ...input(9), rejections: [{ itemId: 99, reason: "Item belongs to another batch" }],
+    })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(f.get("delegate_pricing_bundle_approvals").revision).toBe(0);
+
+    const accounting = await rpc.approveAccounting(input());
+    expect(accounting).toMatchObject({ status: "pending_management", revision: 1, effectsDone: true, replayed: false });
+    expect(f.get("delegate_pricing_bundle_approvals")).toMatchObject({ accountingApprovedById: 7, managementApprovedById: null });
+    expect(f.get("po_pricing_batches", 13)).toMatchObject({ status: "pending_management", accountingApprovedById: 7 });
+    expect(f.get("purchase_order_items", 5)).toMatchObject({ status: "estimated", batchId: 13 });
+    expect(f.get("purchase_orders", 103)).toEqual(partialOrder);
+    expect(f.get("purchase_order_items", 99)).toEqual(sibling);
+    expect(f.get("po_pricing_batches", 99)).toEqual(oldBatch);
+    expect((await rpc.approvalQueue()).items).toEqual([]);
+    await expect(rpc.approveAccounting(input())).resolves.toMatchObject({ revision: 1, replayed: true });
+    await expect(rpc.approveAccounting({ ...input(), custodyBalance: "7" })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(f.finish).toHaveBeenCalledTimes(1);
+
+    const senior = caller(f, management);
+    expect((await senior.approvalQueue({ stage: "management" })).items.map(row => row.id)).toEqual([24]);
+    await expect(senior.approveManagement({ ...input(2), revision: 1 })).resolves.toMatchObject({ status: "approved", revision: 2 });
+    expect(f.get("purchase_order_items", 5)).toMatchObject({ status: "approved", batchId: 13 });
+    expect(f.get("purchase_orders", 103)).toEqual(partialOrder);
+    expect(f.get("purchase_order_items", 99)).toEqual(sibling);
+    expect(f.get("po_pricing_batches", 99)).toEqual(oldBatch);
+  });
+
+  it("accepts a rejected batch on the partial parent when a different parent still requires accounting", async () => {
+    const f = partialFixture();
+    f.memory.exec(`
+      UPDATE purchase_order_items SET status='rejected' WHERE id=1 OR id BETWEEN 5 AND 8;
+      UPDATE po_pricing_batches SET status='rejected' WHERE id IN (11,13);
+      UPDATE purchase_package_submissions SET status='rejected' WHERE id=10;
+    `);
+    const rpc = caller(f, accountant);
+    expect((await rpc.approvalQueue()).items.map(row => row.id)).toEqual([24]);
+    await expect(rpc.approveAccounting(input())).resolves.toMatchObject({ status: "pending_management" });
+    expect(f.get("purchase_order_items", 5).status).toBe("rejected");
+    expect(f.get("po_pricing_batches", 13).status).toBe("rejected");
+    expect(f.get("po_pricing_batches", 12).status).toBe("pending_management");
+  });
+
+  it.each([
+    ["draft parent", "UPDATE purchase_orders SET status='draft' WHERE id=102"],
+    ["closed parent", "UPDATE purchase_orders SET status='closed' WHERE id=102"],
+    ["rejected parent", "UPDATE purchase_orders SET status='rejected' WHERE id=102"],
+    ["parent returned for revision", "UPDATE purchase_orders SET status='revision_needed' WHERE id=102"],
+    ["missing parent", "DELETE FROM purchase_orders WHERE id=102"],
+    ["advanced linked batch", "UPDATE po_pricing_batches SET status='pending_management' WHERE id=13"],
+    ["advanced PB submission", "UPDATE purchase_package_submissions SET status='pending_management' WHERE id=20"],
+    ["member moved to another batch", "UPDATE purchase_order_items SET batchId=99 WHERE id=5"],
+    ["pending work only in a foreign batch", `
+      UPDATE po_pricing_batches SET status='rejected' WHERE id IN (11,12,13);
+      UPDATE purchase_order_items SET status='rejected' WHERE id<>99;
+      UPDATE purchase_package_submissions SET status='rejected';
+      INSERT INTO po_pricing_batches(id,purchaseOrderId,submittedById,status,itemCount) VALUES(98,103,11,'pending_accounting',1);
+      INSERT INTO purchase_order_items(id,purchaseOrderId,batchId,delegateId,itemName,status) VALUES(98,103,98,11,'Other batch','estimated');
+    `],
+    ["no estimated bundle members", "UPDATE purchase_order_items SET status='cancelled' WHERE id<>99"],
+  ])("drops the whole bundle and rechecks a previously opened decision after a change to %s", async (_label, change) => {
+    const f = partialFixture();
+    const rpc = caller(f, accountant);
+    expect((await rpc.approvalDetail({ id: 24, stage: "accounting" })).revision).toBe(0);
+    f.memory.exec(change);
+    expect((await rpc.approvalQueue()).items).toEqual([]);
+    const denied = { code: expect.stringMatching(/^(CONFLICT|FORBIDDEN)$/) };
+    await expect(rpc.approvalDetail({ id: 24, stage: "accounting" })).rejects.toMatchObject(denied);
+    await expect(rpc.approveAccounting(input())).rejects.toMatchObject(denied);
+    expect(f.get("delegate_pricing_bundle_approvals")).toMatchObject({ revision: 0, accountingApprovedById: null });
+    expect(f.updateItem).not.toHaveBeenCalled();
+    expect(f.finish).not.toHaveBeenCalled();
+  });
+
+  it("keeps management out of the accountant's available stages", async () => {
+    const f = partialFixture();
+    const rpc = caller(f, accountant);
+    await expect(rpc.approvalQueue({ stage: "management" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(rpc.approvalDetail({ id: 24, stage: "management" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(rpc.approveManagement(input())).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(f.get("delegate_pricing_bundle_approvals").revision).toBe(0);
+  });
+
+  it.each(["isActive=0", "role='delegate'"])("withdraws accountant access after the stored account changes (%s)", async change => {
+    const f = partialFixture();
+    const rpc = caller(f, accountant);
+    expect((await rpc.approvalQueue()).items.map(row => row.id)).toEqual([24]);
+    f.memory.exec(`UPDATE users SET ${change} WHERE id=7`);
+    expect((await rpc.approvalQueue()).items).toEqual([]);
+    await expect(rpc.approvalDetail({ id: 24 })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(rpc.approveAccounting(input())).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(f.get("delegate_pricing_bundle_approvals").revision).toBe(0);
+  });
+});
+
 describe("Senior management DPB accounting is an explicit separate stage", () => {
-  const realVisibility = (f: ReturnType<typeof fixture>) => f.guards.mockImplementation(async actor => po => assertPOVisible({ role: actor.role, userId: actor.id }, po));
-  const caller = (f: ReturnType<typeof fixture>, user: any = management) => router({ delegatePricingBundles: createPricingBundlesRouter({ database: async () => f.database, unified: f.ports } as any, () => true) })
-    .createCaller({ user, req: { headers: {} }, res: {} } as any).delegatePricingBundles;
   it("grants only DPB accounting, keeping legacy PO/PB accounting and other roles unchanged", () => {
     expect(canApprovePricingBundleStage(management, "accounting")).toBe(true);
     expect(businessRpcAllowed(management, "mutation", "delegatePricingBundles.approveAccounting")).toBe(true);

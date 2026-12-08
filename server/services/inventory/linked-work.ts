@@ -126,11 +126,12 @@ export async function loadLinkedWork(
         ...(await rows(
           db,
           sql`SELECT s.sourceId AS purchaseItemId,s.id AS linkId,s.needId,s.linkedQuantity,
-        s.status AS linkStatus,n.requestedQuantity,n.unitSnapshot,a.ticketNumber,a.stage,a.materialRound,n.materialRound AS needRound,
+        s.status AS linkStatus,n.requestedQuantity,n.unitSnapshot,a.ticketNumber,t.id AS ticketId,a.stage,a.materialRound,n.materialRound AS needRound,
         COALESCE((SELECT SUM(d.issuedQuantity) FROM ticket_team_delivery_links d WHERE d.needId=n.id),0) AS issuedQuantity,
         EXISTS(SELECT 1 FROM ticket_team_delivery_links d JOIN delivery_documents doc ON doc.id=d.deliveryDocumentId WHERE d.needId=n.id AND TRIM(COALESCE(doc.unit,''))<>TRIM(COALESCE(n.unitSnapshot,''))) AS issuedUnitMismatch
         FROM ticket_team_supply_links s JOIN ticket_team_material_needs n ON n.id=s.needId
         JOIN ticket_team_assignments a ON a.id=n.assignmentId
+        LEFT JOIN tickets t ON t.id=a.ticketId AND t.ticketNumber=a.ticketNumber
         WHERE s.sourceKind='purchase' AND s.sourceId IN (${ids(purchaseChunk)}) ORDER BY s.id`
         ))
       );
@@ -162,6 +163,7 @@ export async function loadLinkedWork(
       const sources: Array<{
         kind: "ticket" | "pmv2";
         reference: string;
+        ticketId?: number;
         need: string;
         unit: string;
         linked: number;
@@ -181,6 +183,7 @@ export async function loadLinkedWork(
         sources.push({
           kind: "ticket",
           reference: String(row.ticketNumber),
+          ticketId: row.ticketId == null ? undefined : Number(row.ticketId),
           need: `ticket:${row.needId}`,
           sourceId: Number(row.purchaseItemId),
           uncertain:
@@ -227,6 +230,7 @@ export async function loadLinkedWork(
         sources.push({
           kind: "ticket",
           reference: String(p.ticketNumber),
+          ticketId: Number(p.ticketId),
           need: `purchase:${purchaseId}`,
           sourceId: purchaseId,
           uncertain: false,
@@ -286,6 +290,7 @@ export async function loadLinkedWork(
               list.push({
                 kind: source.kind,
                 reference: source.reference,
+                ...(source.ticketId ? { ticketId: source.ticketId } : {}),
                 quantity: null,
                 unit: commonUnit || source.unit,
                 warehouseId: Number(lot.warehouseId),
@@ -323,6 +328,7 @@ export async function loadLinkedWork(
           const entry: LinkedWork = {
             kind: source.kind,
             reference: source.reference,
+            ...(source.ticketId ? { ticketId: source.ticketId } : {}),
             quantity: actual == null ? null : Math.round(actual * 1000) / 1000,
             unit: issueUnit || sourceUnit,
             warehouseId: Number(lot.warehouseId),

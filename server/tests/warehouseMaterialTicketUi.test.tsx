@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   data: null as any,
   calls: [] as any[],
   normal: 0,
+  search: "",
 }));
 vi.mock("../../client/src/lib/trpc", () => ({
   trpc: {
@@ -61,6 +62,8 @@ const code = ts.transpileModule(
 ).outputText;
 const Page = vm.runInNewContext(code, {
   React,
+  URLSearchParams,
+  useSearch: () => state.search,
   useRoute: () => [true, { id: "200" }],
   useAuth: () => ({ user: { role: state.role } }),
   APP_ROLE: { WAREHOUSE: "warehouse" },
@@ -77,6 +80,7 @@ beforeEach(() => {
   state.error = null;
   state.calls = [];
   state.normal = 0;
+  state.search = "";
   state.data = {
     id: 200,
     ticketNumber: "MT-TEST-01",
@@ -98,7 +102,7 @@ describe("Material-linked warehouse ticket read-only page", () => {
     "renders report details and media through only the dedicated query in %s",
     language => {
       state.language = language;
-      const html = renderToStaticMarkup(<Page />);
+      const html = renderToStaticMarkup(<Page embeddedTicketId={200} />);
       for (const text of [
         "MT-TEST-01",
         "Repair light",
@@ -127,7 +131,13 @@ describe("Material-linked warehouse ticket read-only page", () => {
         expect(html).not.toContain(action);
     }
   );
+  it("keeps the material-request link on the dedicated warehouse card", () => {
+    state.search = "view=material";
+    expect(renderToStaticMarkup(<Page />)).toContain("Detailed report");
+    expect(state.normal).toBe(0);
+  });
   it.each([
+    "warehouse",
     "admin",
     "owner",
     "technician",
@@ -140,10 +150,10 @@ describe("Material-linked warehouse ticket read-only page", () => {
     expect(state.calls).toEqual([]);
   });
   it("does not keep previous ticket contents after a denied or missing result", () => {
-    expect(renderToStaticMarkup(<Page />)).toContain("Detailed report");
+    expect(renderToStaticMarkup(<Page embeddedTicketId={200} />)).toContain("Detailed report");
     state.data = undefined;
     state.error = Error("Forbidden");
-    const html = renderToStaticMarkup(<Page />);
+    const html = renderToStaticMarkup(<Page embeddedTicketId={200} />);
     expect(html).toContain('role="alert"');
     expect(html).not.toContain("Detailed report");
     expect(html).not.toContain("photo.jpg");

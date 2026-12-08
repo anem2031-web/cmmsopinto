@@ -18,7 +18,7 @@ const source = readFileSync("client/src/pages/tickets/TicketDetail.tsx", "utf8")
 const ast = ts.createSourceFile("TicketDetail.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const names = new Set([
   "isManagedConstructionTicket", "isItDepartmentTicket", "isWaitingForItTeamClaim", "isLinkedTicketReadOnly",
-  "isItReadOnlyForMaintenanceManagers", "isRoutedConstructionReadOnlyForGeneral", "isTicketReadOnly",
+  "isItReadOnlyForMaintenanceManagers", "isRoutedConstructionReadOnlyForGeneral", "warehouseViewer", "isTicketReadOnly",
 ]);
 const declarations: string[] = [];
 let banner = "";
@@ -42,6 +42,10 @@ function renderBanner(role: string, ticket: any = waitingTicket, translation: ty
 }
 
 describe("IT read-only banner follows the actual ticket department and claim state", () => {
+  it.each([ar, en, ur])("shows the warehouse read-only message even for the reporter", translation => {
+    expect(renderBanner(APP_ROLE.WAREHOUSE, waitingTicket, translation, waitingTicket.reportedById))
+      .toContain(translation.workflow.ticket.readOnlyWarehouse);
+  });
   it.each([ar, en, ur])("uses the waiting-for-IT-claim text in each supported language", translation => {
     const html = renderBanner(APP_ROLE.IT_MANAGER, waitingTicket, translation);
     expect(html).toContain(translation.workflow.ticket.waitingForItTeamClaim);

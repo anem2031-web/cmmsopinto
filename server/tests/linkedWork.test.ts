@@ -18,7 +18,7 @@ function fixture() {
     CREATE TABLE tickets(id INTEGER,ticketNumber TEXT);
     CREATE TABLE ticket_team_supply_links(id INTEGER,sourceId INTEGER,sourceKind TEXT,status TEXT,needId INTEGER,linkedQuantity NUMERIC);
     CREATE TABLE ticket_team_material_needs(id INTEGER,assignmentId INTEGER,requestedQuantity NUMERIC,unitSnapshot TEXT,materialRound INTEGER);
-    CREATE TABLE ticket_team_assignments(id INTEGER,ticketNumber TEXT,stage TEXT,materialRound INTEGER);
+    CREATE TABLE ticket_team_assignments(id INTEGER,ticketId INTEGER,ticketNumber TEXT,stage TEXT,materialRound INTEGER);
     CREATE TABLE ticket_team_delivery_links(id INTEGER,needId INTEGER,issuedQuantity NUMERIC,deliveryDocumentId INTEGER);
     CREATE TABLE delivery_documents(id INTEGER,unit TEXT);
     CREATE TABLE pmv2_material_purchase_links(id INTEGER,purchaseOrderItemId INTEGER,materialRequestItemId INTEGER,linkedQuantity NUMERIC);
@@ -31,13 +31,13 @@ function fixture() {
     CREATE TABLE supplier_return_replacement_links(caseId INTEGER,purchaseOrderItemId INTEGER,purchaseOrderId INTEGER,lotId INTEGER,receiptId INTEGER,receiptItemId INTEGER);
     ALTER TABLE inventory_lots ADD COLUMN receiptId INTEGER;
     ALTER TABLE inventory_lots ADD COLUMN receiptItemId INTEGER;
-    INSERT INTO tickets VALUES(1,'MT-1');
+    INSERT INTO tickets VALUES(1,'MT-1'),(2,'MT-2');
     INSERT INTO purchase_orders VALUES(1,1),(2,NULL),(3,NULL),(4,NULL);
     INSERT INTO purchase_order_items VALUES(11,1,3,1,'قطعة','delivered_to_warehouse'),(12,2,4,0,'قطعة','delivered_to_warehouse'),(13,3,4,0,'قطعة','delivered_to_warehouse'),(14,4,5,0,'قطعة','delivered_to_warehouse');
     INSERT INTO inventory_lots(id,purchaseOrderItemId,catalogItemId,purchaseUnit,issueUnit,conversionFactor,sourceType) VALUES(101,11,10,'قطعة','قطعة',1,'receipt'),(102,12,20,'قطعة','قطعة',1,'receipt'),(103,13,30,'قطعة','قطعة',1,'receipt'),(104,14,40,'قطعة','قطعة',1,'receipt');
     INSERT INTO inventory VALUES(201,10,1,2),(202,20,1,4),(203,30,1,3),(204,40,1,5);
     INSERT INTO inventory_lot_balances VALUES(101,201,2),(102,202,4),(103,203,3),(104,204,5);
-    INSERT INTO ticket_team_assignments VALUES(501,'MT-2','waiting_material',1);
+    INSERT INTO ticket_team_assignments VALUES(501,2,'MT-2','waiting_material',1);
     INSERT INTO ticket_team_material_needs VALUES(601,501,4,'قطعة',1);
     INSERT INTO ticket_team_supply_links VALUES(701,12,'purchase','received',601,4);
     INSERT INTO ticket_team_delivery_links VALUES(801,601,1,1);
@@ -76,10 +76,10 @@ describe("pending purchased material linked to maintenance", () => {
     try {
       const result = await loadLinkedWork(f.port, [10, 20, 30, 40]);
       expect(result.get(10)).toMatchObject([
-        { kind: "ticket", reference: "MT-1", quantity: 2, warehouseId: 1 },
+        { kind: "ticket", reference: "MT-1", ticketId: 1, quantity: 2, warehouseId: 1 },
       ]);
       expect(result.get(20)).toMatchObject([
-        { kind: "ticket", reference: "MT-2", quantity: 3 },
+        { kind: "ticket", reference: "MT-2", ticketId: 2, quantity: 3 },
       ]);
       expect(result.get(30)).toMatchObject([
         { kind: "pmv2", reference: "PM-1", quantity: 2 },
@@ -142,11 +142,12 @@ describe("pending purchased material linked to maintenance", () => {
     const f = fixture();
     try {
       f.db
-        .exec(`INSERT INTO ticket_team_assignments VALUES(502,'MT-3','waiting_material',1);
+        .exec(`INSERT INTO ticket_team_assignments VALUES(502,3,'MT-3','waiting_material',1);
         INSERT INTO ticket_team_material_needs VALUES(602,502,4,'قطعة',1);
         INSERT INTO ticket_team_supply_links VALUES(702,12,'purchase','received',602,4);`);
       const refs = (await loadLinkedWork(f.port, [20])).get(20)!;
       expect(refs.map(x => x.reference)).toEqual(["MT-2", "MT-3"]);
+      expect(refs.map(x => x.ticketId)).toEqual([2, undefined]);
       expect(refs.every(x => x.quantity === null)).toBe(true);
     } finally {
       f.db.close();

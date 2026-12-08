@@ -175,7 +175,8 @@ vi.mock("wouter", () => ({
 }));
 vi.mock("@/contexts/LanguageContext", async () => {
   const { default: ar } = await import("../../client/src/i18n/ar");
-  return { useTranslation: () => ({ language: "ar", dir: "rtl", t: ar }) };
+  const useLanguage = () => ({ language: "ar", dir: "rtl", t: ar });
+  return { useLanguage, useTranslation: useLanguage };
 });
 vi.mock("@/components/ui/button", () => ({
   Button: (props: any) => {

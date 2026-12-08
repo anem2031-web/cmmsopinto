@@ -15,7 +15,7 @@ export function YourWorkSidebarLink({ actor, collapsed, active, language, onNavi
 }) {
   if (!canReadYourWork(actor)) return null;
   const title = yourWorkCopy(language).title;
-  return <SidebarMenu className="px-4 pb-2 pt-1" data-your-work-navigation="true">
+  return <SidebarMenu className="shrink-0 px-4 pb-2 pt-1" data-your-work-navigation="true">
     <SidebarMenuItem>
       <SidebarMenuButton isActive={active} onClick={() => onNavigate(YOUR_WORK_PATH)} tooltip={title}
         aria-label={title} aria-current={active ? "page" : undefined}

@@ -4,6 +4,8 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 // اختبارات إصلاح ثغرة IDOR بالمرفقات (attachments.list / attachments.add)
 // ══════════════════════════════════════════════════════════════════════════
 
+vi.mock("../pmv2/technician/evidence-access", () => ({ assertPmv2ItemActionEvidenceAccess: () => { throw Error("Unexpected PMV2 attachment"); } }));
+
 const ideas: any[] = [];
 const tickets: any[] = [];
 
@@ -100,6 +102,12 @@ describe("ticket — أصبح مقيَّدًا بعد إغلاق tickets.getById
     await expect(
       assertCanAccessAttachments({ id: 99, role: "operator" }, "ticket", 70)
     ).rejects.toThrow();
+  });
+
+  it.each([10, 99])("warehouse can inspect ticket attachments but cannot change them, user %i", async id => {
+    const user = { id, role: "warehouse" };
+    await expect(assertCanAccessAttachments(user, "ticket", 70)).resolves.toBeUndefined();
+    await expect(assertCanAccessAttachments(user, "ticket", 70, "write")).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 
   it("المشغّل صاحب البلاغ مسموح له", async () => {

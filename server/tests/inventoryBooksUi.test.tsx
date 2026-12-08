@@ -1,4 +1,5 @@
 import React from "react";
+import { Router } from "wouter";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import fs from "node:fs";
@@ -57,7 +58,11 @@ vi.mock("../../client/src/lib/trpc", () => ({
                   nameAr: "دجاج 1100 جم",
                   code: "CAT-9",
                   pageCount: 2,
-                  linkedWork: input.includeLinkedWork ? [{kind:"ticket",reference:"MT-TEST-1",quantity:2,unit:"حبة",warehouseId:1}] : [],
+                  linkedWork: input.includeLinkedWork ? [
+                    {kind:"ticket",ticketId:200,reference:"MT-TEST-1",quantity:2,unit:"حبة",warehouseId:1},
+                    {kind:"ticket",reference:"MT-OLD",quantity:null,unit:"حبة",warehouseId:1},
+                    {kind:"pmv2",reference:"PM-TEST",quantity:1,unit:"حبة",warehouseId:1},
+                  ] : [],
                   totals: [
                     {
                       unit: "كجم",
@@ -467,6 +472,12 @@ it("displays the maintenance reference and quantity only when requested by the i
   const html = render(<InventoryBooks layout="table" warehouseId={1} showLinkedWork />);
   expect(html).toContain("ارتباط الصيانة");
   expect(html).toContain("MT-TEST-1");
+  expect(html).not.toContain("/tickets/200");
+  const linked = render(<Router ssrPath="/inventory"><InventoryBooks layout="table" warehouseId={1} showLinkedWork linkTicketDetails /></Router>);
+  expect(linked).toContain('href="/tickets/200"');
+  expect(linked.match(/href="\/tickets\//g)).toHaveLength(1);
+  expect(linked).toContain("MT-OLD");
+  expect(linked).toContain("PM-TEST");
   expect(html).toContain("2 حبة");
   expect(state.queries[0].includeLinkedWork).toBe(true);
   state.queries = [];

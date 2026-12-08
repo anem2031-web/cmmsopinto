@@ -8,7 +8,7 @@ import { trpc } from "@/lib/trpc";
 import { mediaUrl } from "@/lib/mediaUrl";
 import { goBackOrFallback } from "@/lib/backStack";
 import { useAuth } from "@/_core/hooks/useAuth";
-import { useRoute, useLocation } from "wouter";
+import { useRoute, useLocation, useSearch } from "wouter";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -105,9 +105,10 @@ export default function TicketDetail({ embeddedTicketId, onBack }: { params?: un
   const [, params] = useRoute("/tickets/:id");
   const { user } = useAuth();
   const ticketId = embeddedTicketId ?? parseInt(params?.id || "0");
+  const materialView = new URLSearchParams(useSearch()).get("view") === "material";
   // Route changes reuse this page. Remount its forms so no draft, photo or
   // mutation state from one ticket can be submitted on another ticket.
-  if (user?.role === APP_ROLE.WAREHOUSE) return <WarehouseMaterialTicketView key={ticketId} ticketId={ticketId} onBack={onBack} />;
+  if ((embeddedTicketId != null || materialView) && user?.role === APP_ROLE.WAREHOUSE) return <WarehouseMaterialTicketView key={ticketId} ticketId={ticketId} onBack={onBack} />;
   return <TicketDetailContent key={ticketId} ticketId={ticketId} onBack={onBack} />;
 }
 
@@ -240,7 +241,8 @@ const { getField } = useResolvedTranslation(
   const isRoutedConstructionReadOnlyForGeneral = !!ticket &&
     user?.role === APP_ROLE.GENERAL_MAINTENANCE_MANAGER &&
     ticket.maintenanceResponsibleDepartment === MAINTENANCE_RESPONSIBLE_DEPARTMENT.CONSTRUCTION;
-  const isTicketReadOnly = isLinkedTicketReadOnly || isRoutedConstructionReadOnlyForGeneral || isItReadOnlyForMaintenanceManagers || (isItTeamRole(user?.role) && isItDepartmentTicket && ticket?.assignedToId !== user?.id);
+  const warehouseViewer = user?.role === APP_ROLE.WAREHOUSE;
+  const isTicketReadOnly = warehouseViewer || isLinkedTicketReadOnly || isRoutedConstructionReadOnlyForGeneral || isItReadOnlyForMaintenanceManagers || (isItTeamRole(user?.role) && isItDepartmentTicket && ticket?.assignedToId !== user?.id);
   const isCreatorRestrictedForEdit = (MAINTENANCE_MANAGER_FAMILY as readonly string[]).includes(user?.role || "");
   const isEditAdminOverride = [APP_ROLE.OWNER, APP_ROLE.ADMIN].includes(user?.role as any);
   const isTicketReporter = ticket?.reportedById === user?.id;
@@ -603,7 +605,7 @@ const { getField } = useResolvedTranslation(
   const canAssign = !isTicketReadOnly && hasTicketTechnicianAssignmentRole(role) && hasTechnicianAssignmentScope &&
     postTriageStatuses.includes(ticket?.status || "");
   const canDownloadArchive = canDownloadTicketArchive(role, ticket?.status);
-  const canPrintTaskDocument = canPrintTicketTask(role, ticket?.status);
+  const canPrintTaskDocument = !warehouseViewer && canPrintTicketTask(role, ticket?.status);
   const canStartRepair = !usesDirectItExecution && canStartTicketRepair(
     isTechnician || isTicketWorkflowManager,
     ticket?.status,
@@ -1278,7 +1280,7 @@ const { getField } = useResolvedTranslation(
       {isTicketReadOnly && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/20 dark:text-amber-300">
           {/* اختَر النص من جهة البلاغ وحالة استلامه، دون تغيير حارس القراءة فقط. */}
-          {isItDepartmentTicket
+          {warehouseViewer ? t.workflow.ticket.readOnlyWarehouse : isItDepartmentTicket
             ? isWaitingForItTeamClaim
               ? t.workflow.ticket.waitingForItTeamClaim
               : t.workflow.ticket.readOnlyIt

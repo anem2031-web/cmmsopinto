@@ -297,7 +297,7 @@ describe("Warehouse material-linked ticket, isolated real SQL", () => {
       false
     );
     expect(businessPageAllowed("warehouse", "/tickets/200")).toBe(true);
-    expect(businessPageAllowed("warehouse", "/tickets")).toBe(false);
+    expect(businessPageAllowed("warehouse", "/tickets")).toBe(true);
     expect(
       (
         await caller(actor()).ticketTeamExecution.warehouseTicket({

@@ -1845,6 +1845,7 @@ const en: TranslationKeys = {
       stageSubTickets: "Sub-tickets",
       waitingForItTeamClaim: "The ticket is waiting to be claimed by an IT team member.",
       readOnlyIt: "This is an IT ticket and is available to you for viewing only. Execution and operational actions belong to the IT team member responsible for this ticket.",
+      readOnlyWarehouse: "Warehouse users can view this report.",
       readOnlyOutOfDepartment: "This ticket is outside your department scope, so it is read-only. You cannot edit it, change its path, or assign a technician.",
       readOnlyConstruction: "This ticket was routed to Construction and is read-only for you. Follow-up and assignment actions now belong to the Construction & Procurement Manager.",
       addAttachment: "Add attachment",
