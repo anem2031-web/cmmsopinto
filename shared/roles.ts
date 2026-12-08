@@ -14,7 +14,7 @@ import { technicianPageAllowed } from "./technician-policy";
 import { businessPageAllowed, isBusinessGuardedRole } from "./business-role-policy";
 import { gateSecurityPageAllowed } from "./gate-security-policy";
 import { delegateDirectoryPageAllowed } from "./delegate-directory-policy";
-import { isOwnerAdminOnlyPage, isOwnerOrAdminRole } from "./restricted-module-policy";
+import { isAchievementPage, isAchievementTicketReaderRole, isOwnerAdminOnlyPage, isOwnerOrAdminRole } from "./restricted-module-policy";
 import { isDelegateRole } from "./delegate-role";
 import { canAccessReturnsCenter, RETURNS_CENTER_PATH } from "./returns-center";
 export { isDelegateRole } from "./delegate-role";
@@ -315,6 +315,7 @@ function matchesPrefix(path: string, prefix: string): boolean {
 export function canRoleAccessPath(role: string | null | undefined, path: string): boolean {
   if (!role) return false;
   const normalizedPath = path.split(/[?#]/, 1)[0] || "/";
+  if (isAchievementPage(normalizedPath)) return isAchievementTicketReaderRole(role);
   if (matchesPrefix(normalizedPath, YOUR_WORK_PATH)) return normalizedPath === YOUR_WORK_PATH && canAccessYourWork(role);
   if (isDelegateRole(role) && matchesPrefix(normalizedPath, "/documents")) return false;
   if (normalizedPath === RETURNS_CENTER_PATH) return canAccessReturnsCenter(role);

@@ -1,4 +1,5 @@
 import {
+  ticketCurrentStageText,
   ticketPrintStamp,
   ticketReportAge,
   ticketReportDate,
@@ -33,6 +34,11 @@ const styles = `
   .summary strong { display: block; margin: 2px 0; color: var(--teal); font-size: 17px; }
   .summary-note { font-size: 11.3px; color: var(--subtle); }
   h2 { margin: 0 0 7px; font-size: 17px; break-after: avoid; }
+  .current { margin: 0 0 12px; }
+  .current ul { list-style: none; padding: 0; margin: 0; }
+  .current li { padding: 3px 0; break-inside: avoid; }
+  .current li + li { border-top: 1px solid var(--rule); }
+  .current .child-number { margin: 0; margin-inline-end: 6px; color: var(--teal); }
   table { border-collapse: collapse; width: 100%; table-layout: fixed; text-align: start; }
   col.time { width: 14%; } col.actor { width: 21%; }
   thead { display: table-header-group; }
@@ -106,6 +112,11 @@ export function renderAchievementTicketHtml(journey: AchievementTicketJourney, p
         <div><p class="summary-label">حالة البلاغ الرئيسي</p><strong>${escapeHtml(journey.statusLabel)}</strong>${statusNote ? `<p class="summary-note">${escapeHtml(statusNote)}</p>` : ""}</div>
         <div><p class="summary-label">${journey.isClosed ? "من إنشاء البلاغ إلى إغلاقه" : "من إنشاء البلاغ إلى وقت التقرير"}</p><strong>${escapeHtml(ticketReportDuration(age))}</strong></div>
       </section>
+      <section class="current"><h2>الحالة الآن</h2><ul>${journey.currentStages?.length ? journey.currentStages.map(stage => {
+        const number = stage.ticketNumber !== ticket.ticketNumber
+          ? `<span class="child-number"><bdi dir="ltr">${escapeHtml(stage.ticketNumber)}</bdi></span>` : "";
+        return `<li>${number}<bdi>${escapeHtml(ticketCurrentStageText(stage))}</bdi></li>`;
+      }).join("") : "<li>تفاصيل المرحلة غير متاحة</li>"}</ul></section>
       <h2>مراحل البلاغ والمسؤول عن كل إجراء</h2>
       <table><colgroup><col class="time"><col class="actor"><col></colgroup>
         <thead><tr><th class="time-cell" scope="col">الوقت</th><th scope="col">المستخدم</th><th scope="col">الإجراء المسجّل</th></tr></thead>

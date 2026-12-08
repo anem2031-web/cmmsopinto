@@ -1,6 +1,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
+vi.mock("../../client/src/_core/hooks/useAuth", () => ({ useAuth: () => ({ authenticatedUser: { role: "owner", isActive: 1 } }) }));
 
 vi.mock("../../client/src/lib/trpc", () => ({ trpc: { achievement: {
   purchaseItems: { useQuery: () => ({ isLoading: false, data: { items: [{

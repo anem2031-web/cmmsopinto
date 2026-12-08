@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { router, adminOwnerProcedure } from "./_shared/procedures";
+import { router, adminOwnerProcedure, protectedProcedure } from "./_shared/procedures";
 import { createPurchaseOrderReadScope } from "../_core/authz/guard";
 import { readScopeChunks } from "../_core/authz/read-batch";
 import * as db from "../_core/db";
@@ -89,12 +89,12 @@ async function stageStarts(database: any, items: any[]) {
 }
 
 export const achievementRouter = router({
-  tickets: adminOwnerProcedure.input(z.object({
+  tickets: protectedProcedure.input(z.object({
     search: z.string().trim().max(150).optional(),
     beforeId: z.number().int().positive().optional(),
-  })).query(({ ctx, input }) => listAchievementTickets(input, actor(ctx))),
-  ticketJourney: adminOwnerProcedure.input(z.object({ id: z.number().int().positive() }))
-    .query(({ ctx, input }) => getAchievementTicketJourney(input.id, actor(ctx))),
+  })).query(({ ctx, input }) => listAchievementTickets(input, ctx.authenticatedUser ?? ctx.user)),
+  ticketJourney: protectedProcedure.input(z.object({ id: z.number().int().positive() }))
+    .query(({ ctx, input }) => getAchievementTicketJourney(input.id, ctx.authenticatedUser ?? ctx.user)),
   purchaseItems: adminOwnerProcedure.input(z.object({
     search: z.string().trim().max(150).default(""),
     beforeId: z.number().int().positive().optional(),

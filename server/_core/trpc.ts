@@ -15,7 +15,7 @@ import { isBusinessGuardedRole } from "../../shared/business-role-policy";
 import { redactUserSecrets } from "../../shared/user-response";
 import { assertDelegateDirectoryRpc } from "./authz/delegate-directory-guard";
 import { assertGateSecurityRpc, assertGateSecurityResourceAccess } from "./authz/gate-security-guard";
-import { isOwnerAdminOnlyRpc, isOwnerOrAdminRole } from "../../shared/restricted-module-policy";
+import { canReadAchievementTickets, isAchievementTicketReadRpc, isOwnerAdminOnlyRpc, isOwnerOrAdminRole } from "../../shared/restricted-module-policy";
 import { approvedPricingDocumentRpcAllowed } from "../../shared/approved-pricing-documents";
 import { externalDelegateRpcAllowed } from "../../shared/external-delegate-access";
 import { isDelegateRole, delegateManagerAssignmentRpcAllowed, delegateDocumentCenterRpcAllowed } from "../../shared/delegate-role";
@@ -50,6 +50,9 @@ const roleScopeGuard = t.middleware(async opts => {
 });
 const restrictedModuleGuard = t.middleware(async opts => {
   const user = opts.ctx.authenticatedUser ?? opts.ctx.user;
+  if (isAchievementTicketReadRpc(opts.path) && (opts.type !== "query" || !canReadAchievementTickets(user))) {
+    throw new TRPCError({ code: "FORBIDDEN", message: "ليس لديك صلاحية استعراض تقرير البلاغات" });
+  }
   if ((opts.path === "systemUsage" || opts.path.startsWith("systemUsage.")) && !systemUsageRpcAllowed(user, opts.type, opts.path)) {
     throw new TRPCError({ code: "FORBIDDEN", message: "متابعة استخدام النظام متاحة للمالك ومدير النظام فقط" });
   }

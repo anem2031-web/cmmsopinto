@@ -28,10 +28,19 @@ describe("achievement access and bounded reads", () => {
     await expect(caller(role).purchaseItems({ search: "" })).rejects.toThrow();
     expect(f.execute).not.toHaveBeenCalled();
   });
-  it("denies an inactive owner and guards both the page and API", async () => {
+  it("denies an inactive owner and keeps the purchase API restricted on the shared page", async () => {
     await expect(caller("owner", 0).purchaseItems({ search: "" })).rejects.toThrow();
-    expect(isOwnerAdminOnlyPage("/achievement")).toBe(true);
+    expect(isOwnerAdminOnlyPage("/achievement")).toBe(false);
     expect(isOwnerAdminOnlyRpc("achievement.purchaseItem")).toBe(true);
+    expect(f.execute).not.toHaveBeenCalled();
+  });
+  it.each(["admin", "general_maintenance_manager"])("keeps purchase lists and direct item details closed to the report manager (viewed role: %s)", async viewedRole => {
+    const reportOnly = api.createCaller({
+      user: { id: 7, role: viewedRole, isActive: 1 },
+      authenticatedUser: { id: 7, role: "general_maintenance_manager", isActive: 1 },
+    } as any).achievement;
+    await expect(reportOnly.purchaseItems({ search: "" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(reportOnly.purchaseItem({ id: 4 })).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(f.execute).not.toHaveBeenCalled();
   });
   it.each(["owner", "admin"])("allows %s, batches repeated parents, and bounds the page", async role => {

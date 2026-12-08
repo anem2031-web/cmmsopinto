@@ -1,3 +1,5 @@
+import { ticketElapsedMs } from "./achievement-ticket-time";
+
 export type AchievementTicketRow = {
   id: number;
   ticketNumber: string;
@@ -14,6 +16,18 @@ export type AchievementTicketEvent = {
   detail: string | null;
 };
 
+export type AchievementTicketCurrentStage = {
+  ticketNumber: string;
+  action: string;
+  responsible: string | null;
+  since: string | null;
+  elapsedMs: number | null;
+};
+
+export type AchievementTicketListRow = AchievementTicketRow & {
+  currentStages: AchievementTicketCurrentStage[];
+};
+
 export type AchievementTicketJourney = {
   ticket: AchievementTicketRow;
   description: string | null;
@@ -22,6 +36,8 @@ export type AchievementTicketJourney = {
   isClosed: boolean;
   closedAt: string | null;
   asOf: string;
+  activeFridays: string[];
+  currentStages: AchievementTicketCurrentStage[];
   events: AchievementTicketEvent[];
   longestWait: { ticketNumber: string; from: string; to: string; durationMs: number } | null;
 };
@@ -56,7 +72,7 @@ export function ticketPrintStamp(date: Date): string {
 export function ticketReportAge(report: AchievementTicketJourney): number | null {
   const end = report.isClosed ? report.closedAt : report.asOf;
   if (!end) return null;
-  const elapsed = Date.parse(end) - Date.parse(report.ticket.createdAt);
+  const elapsed = ticketElapsedMs(report.ticket.createdAt, end, new Set(report.activeFridays));
   return Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : null;
 }
 
@@ -67,4 +83,11 @@ export function ticketReportDuration(ms: number | null): string {
   const hours = Math.floor(minutes / 60);
   if (!hours) return minutesFormat.format(minutes);
   return minutes % 60 ? `${hoursFormat.format(hours)} و${minutesFormat.format(minutes % 60)}` : hoursFormat.format(hours);
+}
+
+export function ticketCurrentStageText(stage: AchievementTicketCurrentStage): string {
+  const assignee = stage.responsible ? ` — ${stage.responsible}` : "";
+  const text = `${stage.action}${assignee}`;
+  if (stage.elapsedMs !== null) return `${text}، منذ ${ticketReportDuration(stage.elapsedMs)}`;
+  return stage.responsible ? `${text}، مدة الانتظار غير متاحة` : text;
 }

@@ -56,13 +56,15 @@ describe("family timeline", () => {
 
   it("shows ongoing team review and unpromoted tasks, with an independently aging open interval", () => {
     const e = evidence(), root = ticket(1,0,null,"department_planning"), child = ticket(2,20,null);
-    e.assignments.push({id:1,ticketId:2,name:"فريق الإنارة",actor:2,at:base+20,stage:"awaiting_review"});
+    e.assignments.push({id:1,ticketId:2,name:"فريق الإنارة",actor:2,manager:4,at:base+20,stage:"awaiting_review"});
     e.actions.push({id:1,ticketId:2,assignmentId:1,actor:3,at:base+60,kind:"fixed",note:"أنجز الإصلاح",revision:1});
     e.tasks.push({id:3,ticketId:1,number:2,name:"بوابة",description:null,actor:2,at:base+80,status:"pending_assignment",convertedTicketId:null});
     const result = assembleJourney(root,[child],e,people,clock(500));
     expect(result.statusNote).toContain("بانتظار المسؤول");
     expect(result.statusNote).toContain("مهام لم تتحول إلى بلاغ فرعي: 1");
     expect(result.longestWait).toMatchObject({ticketNumber:"MT-2",from:"تسجيل الإصلاح",durationMs:440000});
+    expect(result.currentStages).toContainEqual({ticketNumber:"MT-2",action:"بانتظار اعتماد نتيجة الفريق",responsible:"مراجع",since:clock(60).toISOString(),elapsedMs:440000});
+    expect(result.currentStages).toContainEqual(expect.objectContaining({ticketNumber:"MT-1",action:"بانتظار إسناد المهمة"}));
     expect(result.closedAt).toBeNull();
   });
 
@@ -106,6 +108,47 @@ describe("family timeline", () => {
     const r = assembleJourney(ticket(1,0,100),[],e,people,clock(130));
     expect(r.events.some(v => v.title === "تأكيد مقدم البلاغ")).toBe(true);
     expect(r.statusNote).toContain("بانتظار تأكيد مقدم البلاغ");
+    expect(r.currentStages).toEqual([{ticketNumber:"MT-1",action:"بانتظار تأكيد مقدم البلاغ إتمام الإصلاح",responsible:"مبلّغ",since:clock(100).toISOString(),elapsedMs:30000}]);
+  });
+
+  it("shows parallel assignments independently and times an active visit from its start", () => {
+    const e = evidence(), root = ticket(1,0,null), a=ticket(2,15,null), b=ticket(3,40,null);
+    e.assignments.push({id:98,ticketId:2,name:"فريق الكهرباء",actor:1,manager:4,stage:"action_required",at:base+15},
+      {id:99,ticketId:3,name:"فريق السباكة",actor:2,manager:4,stage:"action_required",at:base+40});
+    e.actions.push({id:10,ticketId:2,assignmentId:98,actor:3,kind:"execution_started",note:null,at:base+60,revision:1},
+      {id:11,ticketId:2,assignmentId:98,actor:1,kind:"execution_joined",note:null,at:base+75,revision:2});
+    expect(assembleJourney(root,[a,b],e,people,clock(100)).currentStages).toEqual([
+      {ticketNumber:"MT-2",action:"بانتظار تسجيل نتيجة التنفيذ",responsible:"فني",since:clock(60).toISOString(),elapsedMs:40000},
+      {ticketNumber:"MT-3",action:"بانتظار بدء تنفيذ الفريق",responsible:"فريق السباكة",since:clock(40).toISOString(),elapsedMs:60000},
+    ]);
+  });
+
+  it("uses the latest child's real closure to start parent closure, and stops waiting after confirmation", () => {
+    const root=ticket(1,0,null,"department_planning"), e=evidence();
+    root.manager=2;
+    const children=[ticket(2,10,205),ticket(3,20,180)];
+    expect(assembleJourney(root,children,e,people,clock(250)).currentStages).toEqual([{
+      ticketNumber:"MT-1",action:"بانتظار إغلاق البلاغ الرئيسي",responsible:"مدير",since:clock(205).toISOString(),elapsedMs:45000,
+    }]);
+    root.closed=base+240; root.status="requester_confirmed";
+    expect(assembleJourney(root,children,e,people,clock(500)).currentStages).toEqual([{
+      ticketNumber:"MT-1",action:"تم تأكيد إتمام العمل",responsible:null,since:null,elapsedMs:null,
+    }]);
+  });
+
+  it("ranks intervals after accounting for Friday and includes recorded writes that do not change stages", () => {
+    const seconds=(date:string)=>Date.parse(date)/1000;
+    const root=ticket(1,0,null,"pending_triage"), child=ticket(2,0,null,"in_progress"), e=evidence();
+    root.created=seconds("2026-12-03T09:00:00+03:00");
+    child.created=seconds("2026-12-05T03:00:00+03:00");
+    const earlier=seconds("2026-12-03T22:00:00+03:00");
+    e.history.push({id:1,ticketId:1,previous:"new",status:"pending_triage",actor:1,at:root.created,note:null},
+      {id:2,ticketId:1,previous:"pending_triage",status:"under_inspection",actor:2,at:earlier,note:null});
+    const now=new Date("2026-12-05T04:00:00+03:00");
+    expect(assembleJourney(root,[child],e,people,now).longestWait?.durationMs).toBe(13*3600000);
+    // Coalesced/non-transition Friday writes also activate the root's calendar day.
+    e.additionalActions=[{ticketId:1,at:seconds("2026-12-04T21:30:00+03:00")}];
+    expect(assembleJourney(root,[child],e,people,now).longestWait?.durationMs).toBe(29*3600000);
   });
 
   it("identifies the manager performing an IT handover separately from the recipient", () => {
@@ -129,18 +172,25 @@ describe("read-only ticket lookup", () => {
     const dialect = new MySqlDialect();
     mock.execute.mockImplementation(async q => {
       const {sql,params} = dialect.sqlToQuery(q);
-      expect(sql).toContain("t.parentTicketId IS NULL");
-      expect(sql).toContain("c.parentTicketId=t.id");
-      expect(sql).toContain("ORDER BY t.id DESC LIMIT 51");
-      expect(params).toContain(1001);
-      expect(params).toContain("%-01%");
-      return [Array.from({length:51},(_,i) => ticket(1000-i,0,null)),[]];
+      if (sql.includes("ORDER BY t.id DESC LIMIT 51")) {
+        expect(sql).toContain("t.parentTicketId IS NULL");
+        expect(sql).toContain("c.parentTicketId=t.id");
+        expect(params).toContain(1001);
+        expect(params).toContain("%-01%");
+        return [Array.from({length:51},(_,i) => ({...ticket(1000-i,0,null,"pending_triage"),parentTicketId:null})),[]];
+      }
+      expect(sql.trim()).toMatch(/^SELECT/);
+      expect(params).not.toContain(950); // Sentinel row beyond the current page.
+      expect(sql).not.toContain("COUNT(*) AS count FROM attachments");
+      return [[],[]];
     });
     const page = await listAchievementTickets({search:"-01",beforeId:1001},owner);
     expect(page.items).toHaveLength(50);
     expect(page.nextCursor).toBe(951);
     expect(mock.scope.mock.calls[0][1]).toHaveLength(50);
-    expect(mock.execute).toHaveBeenCalledTimes(1);
+    expect(new Set(mock.execute.mock.calls.map(([statement]) => dialect.sqlToQuery(statement).sql)).size).toBe(mock.execute.mock.calls.length);
+    expect(mock.execute.mock.calls.length).toBeLessThan(22);
+    expect(page.items[0].currentStages[0].action).toBe("بانتظار الفرز والتصنيف");
   });
   it("rejects an absent parent or stale member before reading historical evidence", async () => {
     mock.execute.mockResolvedValueOnce([[],[]]);

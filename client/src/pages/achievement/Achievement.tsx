@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronUp, Search } from "lucide-react";
 import { trpc } from "@/lib/trpc";
+import { useAuth } from "@/_core/hooks/useAuth";
+import { canReadAchievementTickets, isOwnerOrAdminRole } from "@shared/restricted-module-policy";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -113,14 +115,18 @@ function PurchaseItems() {
 }
 
 export default function Achievement() {
+  const { authenticatedUser } = useAuth();
+  if (!canReadAchievementTickets(authenticatedUser)) return null;
+  const canReadPurchases = isOwnerOrAdminRole(authenticatedUser?.role);
+  const defaultTab = canReadPurchases ? "purchases" : "tickets";
   return <main dir="rtl" className="mx-auto max-w-6xl space-y-5 p-1 sm:p-3">
     <h1 className="text-2xl font-bold">وحدة الإنجاز</h1>
-    <Tabs defaultValue="purchases" dir="rtl" className="gap-4">
+    <Tabs key={defaultTab} defaultValue={defaultTab} dir="rtl" className="gap-4">
       <TabsList aria-label="تقارير الإنجاز">
-        <TabsTrigger value="purchases">طلبات الشراء</TabsTrigger>
+        {canReadPurchases && <TabsTrigger value="purchases">طلبات الشراء</TabsTrigger>}
         <TabsTrigger value="tickets">البلاغات</TabsTrigger>
       </TabsList>
-      <TabsContent value="purchases"><PurchaseItems /></TabsContent>
+      {canReadPurchases && <TabsContent value="purchases"><PurchaseItems /></TabsContent>}
       <TabsContent value="tickets"><AchievementTickets /></TabsContent>
     </Tabs>
   </main>;

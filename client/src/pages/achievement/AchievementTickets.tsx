@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { downloadReportFile } from "@/lib/reportExport";
 import { trpc } from "@/lib/trpc";
 import {
-  ticketReportAge, ticketReportDate, ticketReportDuration, ticketReportTime,
+  ticketCurrentStageText, ticketReportAge, ticketReportDate, ticketReportDuration, ticketReportTime,
   type AchievementTicketJourney, type AchievementTicketRow,
 } from "@shared/achievement-ticket";
 
@@ -29,6 +29,15 @@ export function TicketJourneyReport({ journey }: { journey: AchievementTicketJou
         <dd className="font-semibold text-primary">{age === null ? "غير مسجل" : ticketReportDuration(age)}</dd>
       </div>
     </dl>
+    <section className="space-y-1.5">
+      <h3 className="font-semibold">الحالة الآن</h3>
+      <ul className="divide-y rounded-md border px-3 text-sm">
+        {journey.currentStages?.length ? journey.currentStages.map((stage, index) => <li key={index} className="break-words py-2">
+          {stage.ticketNumber !== journey.ticket.ticketNumber && <span className="me-2 font-semibold text-primary"><bdi dir="ltr">{stage.ticketNumber}</bdi></span>}
+          <bdi>{ticketCurrentStageText(stage)}</bdi>
+        </li>) : <li className="py-2 text-muted-foreground">تفاصيل المرحلة غير متاحة</li>}
+      </ul>
+    </section>
     <h3 className="font-semibold">مراحل البلاغ والمسؤول عن كل إجراء</h3>
     {journey.events.length ? <div className="overflow-x-auto">
       <table className="w-full min-w-[28rem] text-start text-sm">
@@ -111,6 +120,8 @@ export function AchievementTickets() {
         </div>
         <ul className="divide-y">{tickets.map(ticket => {
           const expanded = selected === ticket.id;
+          const stages = ticket.currentStages ?? [];
+          const firstStage = stages[0];
           return <li key={ticket.id} className="bg-card">
             <div className="flex items-center gap-2 px-3 py-2 sm:px-4 md:gap-3">
               <button type="button" aria-expanded={expanded} aria-controls={expanded ? `journey-${ticket.id}` : undefined}
@@ -121,6 +132,14 @@ export function AchievementTickets() {
                 </span>
                 <time dateTime={ticket.createdAt} className="text-xs text-muted-foreground">{ticketReportDate(ticket.createdAt)} · <bdi>{ticketReportTime(ticket.createdAt)}</bdi></time>
                 <span className="break-words font-medium"><bdi>{ticket.title}</bdi></span>
+                <span className="min-w-0 break-words text-sm md:col-span-3 md:ps-5">
+                  <strong className="text-primary">الحالة الآن </strong>
+                  {firstStage ? <>
+                    {stages.length > 1 && <span className="me-2"><bdi dir="ltr">{firstStage.ticketNumber}</bdi></span>}
+                    <bdi>{ticketCurrentStageText(firstStage)}</bdi>
+                    {stages.length > 1 && <span className="ms-2 text-muted-foreground">إجراءات أخرى ({stages.length - 1})</span>}
+                  </> : "تفاصيل المرحلة غير متاحة"}
+                </span>
               </button>
               <div className="shrink-0 md:w-32"><TicketDownload ticket={ticket} /></div>
             </div>
