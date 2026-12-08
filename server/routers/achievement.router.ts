@@ -5,6 +5,7 @@ import { router, adminOwnerProcedure } from "./_shared/procedures";
 import { createPurchaseOrderReadScope } from "../_core/authz/guard";
 import { readScopeChunks } from "../_core/authz/read-batch";
 import * as db from "../_core/db";
+import { getAchievementTicketJourney, listAchievementTickets } from "../services/achievement/ticketJourney";
 
 async function rows(database: any, query: any): Promise<any[]> {
   const result = await database.execute(query);
@@ -88,6 +89,12 @@ async function stageStarts(database: any, items: any[]) {
 }
 
 export const achievementRouter = router({
+  tickets: adminOwnerProcedure.input(z.object({
+    search: z.string().trim().max(150).optional(),
+    beforeId: z.number().int().positive().optional(),
+  })).query(({ ctx, input }) => listAchievementTickets(input, actor(ctx))),
+  ticketJourney: adminOwnerProcedure.input(z.object({ id: z.number().int().positive() }))
+    .query(({ ctx, input }) => getAchievementTicketJourney(input.id, actor(ctx))),
   purchaseItems: adminOwnerProcedure.input(z.object({
     search: z.string().trim().max(150).default(""),
     beforeId: z.number().int().positive().optional(),

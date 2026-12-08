@@ -49,6 +49,7 @@ import { createApiQuotaMiddleware } from "./api-quota";
 import { getDb, getTicketById } from "./db";
 import { generatePMWorkOrderPDF } from "../services/pdf/pmWorkOrderPdfService";
 import { generateTicketPDF, type TicketPdfDocumentType } from "../services/pdf/ticketPdfService";
+import { downloadAchievementTicketPdf } from "../routers/achievement-ticket-download";
 import { assertTicketReadable } from "../routers/tickets/tickets.access";
 import { canDownloadTicketArchive, canPrintTicketTask } from "@shared/ticketUiRules";
 import { htmlToPdf } from "../services/pdf/htmlToPdfService";
@@ -1121,6 +1122,8 @@ async function startServer() {
       res.send(buffer);
     } catch (e: any) { res.status(500).json({ error: e.message }); }
   });
+
+  app.get("/api/achievement/tickets/:id/pdf", requireAuthMiddleware, downloadAchievementTicketPdf);
 
   // Ticket documents: active task sheet + closed archival record.
   // Visibility is enforced here as well as in the UI so direct URL access cannot bypass the workflow.

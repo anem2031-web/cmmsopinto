@@ -33,6 +33,7 @@ export function isOwnerAdminOnlyRpc(path: string): boolean {
 export function isOwnerAdminOnlyHttpPath(rawPath: string): boolean {
   const path = rawPath.split(/[?#]/, 1)[0] || "/";
   return path === "/api/export/preventive-plans"
+    || /^\/api\/achievement\/tickets\/[1-9]\d*\/pdf$/.test(path)
     || path === "/api/export/pm-work-orders"
     || /^\/api\/export\/pm-work-order\/[1-9]\d*$/.test(path);
 }

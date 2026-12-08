@@ -3,6 +3,8 @@ import { ChevronDown, ChevronUp, Search } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { AchievementTickets } from "./AchievementTickets";
 import { achievementDuration, achievementElapsed, achievementEventTitle, achievementMillis, achievementStatus, type AchievementItem } from "@shared/achievement";
 
 function dateText(value: unknown): string {
@@ -81,7 +83,7 @@ export function ItemDetails({ id, now }: { id: number; now: number }) {
   </div>;
 }
 
-export default function Achievement() {
+function PurchaseItems() {
   const [search, setSearch] = useState("");
   const [term, setTerm] = useState("");
   const [cursors, setCursors] = useState<Array<number | undefined>>([undefined]);
@@ -92,9 +94,8 @@ export default function Achievement() {
   const result = trpc.achievement.purchaseItems.useQuery({ search: term, beforeId: cursors[page] });
   const items = (result.data?.items || []) as AchievementItem[];
   const searchNow = (event: React.FormEvent) => { event.preventDefault(); setTerm(search.trim()); setCursors([undefined]); setPage(0); setSelected(null); };
-  return <main dir="rtl" className="mx-auto max-w-6xl space-y-5 p-1 sm:p-3">
-    <div><h1 className="text-2xl font-bold">وحدة الإنجاز</h1><p className="mt-1 text-sm text-muted-foreground">تابع حياة كل صنف منذ إرسال طلب الشراء.</p></div>
-    <div className="inline-flex rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground">طلبات الشراء</div>
+  return <div className="space-y-5">
+    <p className="text-sm text-muted-foreground">تابع حياة كل صنف منذ إرسال طلب الشراء.</p>
     <form onSubmit={searchNow} className="flex max-w-2xl gap-2"><Input aria-label="البحث" value={search} onChange={event => setSearch(event.target.value)} placeholder="ابحث باسم الصنف أو رقم طلب الشراء أو البلاغ المرتبط بالطلب" /><Button type="submit"><Search className="h-4 w-4" /> بحث</Button></form>
     <p className="text-xs text-muted-foreground">تُحسب الأوقات من تاريخ إرسال الطلب المسجل. لا تعني مدة الانتظار وحدها وجود تأخير.</p>
     {result.isLoading && <p>جاري تحميل الأصناف...</p>}
@@ -108,5 +109,19 @@ export default function Achievement() {
       {selected === item.id && <ItemDetails id={item.id} now={now} />}
     </article>)}</div>
     <div className="flex gap-2"><Button variant="outline" disabled={page === 0} onClick={() => { setPage(page - 1); setSelected(null); }}>السابق</Button><Button variant="outline" disabled={!result.data?.nextId} onClick={() => { if (!result.data?.nextId) return; const next = cursors.slice(0, page + 1); next.push(result.data.nextId); setCursors(next); setPage(page + 1); setSelected(null); }}>التالي</Button></div>
+  </div>;
+}
+
+export default function Achievement() {
+  return <main dir="rtl" className="mx-auto max-w-6xl space-y-5 p-1 sm:p-3">
+    <h1 className="text-2xl font-bold">وحدة الإنجاز</h1>
+    <Tabs defaultValue="purchases" dir="rtl" className="gap-4">
+      <TabsList aria-label="تقارير الإنجاز">
+        <TabsTrigger value="purchases">طلبات الشراء</TabsTrigger>
+        <TabsTrigger value="tickets">البلاغات</TabsTrigger>
+      </TabsList>
+      <TabsContent value="purchases"><PurchaseItems /></TabsContent>
+      <TabsContent value="tickets"><AchievementTickets /></TabsContent>
+    </Tabs>
   </main>;
 }
