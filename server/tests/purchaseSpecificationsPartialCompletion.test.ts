@@ -28,7 +28,7 @@ beforeEach(() => {
 });
 afterEach(() => f.close());
 
-function deliver(quantity: number, selectedId = 1) {
+function deliver(quantity: number, selectedId = 1, requiredReceiptLotId?: number) {
   const actual = vm.runInNewContext(code, {
     ...schema, sql, and, eq, gte, notInArray, captureDocumentSignature,
     calculateMovementTotal, normalizeInventoryQuantity, roundTo,
@@ -45,8 +45,9 @@ function deliver(quantity: number, selectedId = 1) {
     updatePurchaseOrder: async (id: number, data: any) => f.memory.prepare("UPDATE purchase_orders SET status=? WHERE id=?").run(data.status, id),
     createDeliveryDocument: async (data: any) => { documents.push(data); return { insertId: 1 }; },
   });
-  return actual({ inventoryId: 2000 + selectedId, quantity, unit: "قطعة", performedById: 32,
-    purchaseOrderItemId: 1001, markPurchaseOrderItemDelivered: true, lotTrackingToken: `LOT-${selectedId}` });
+  const input = { inventoryId: 2000 + selectedId, quantity, unit: "قطعة", performedById: 32,
+    purchaseOrderItemId: 1001, markPurchaseOrderItemDelivered: true, lotTrackingToken: `LOT-${selectedId}`, requiredReceiptLotId };
+  return requiredReceiptLotId == null ? actual(input) : f.db.transaction((tx: any) => actual(input, tx));
 }
 
 describe("Accepted part of an inspected receipt does not complete its whole purchase line", () => {
@@ -61,6 +62,32 @@ describe("Accepted part of an inspected receipt does not complete its whole purc
     expect(documents).toHaveLength(1);
     expect(documents[0]).toMatchObject({ poItemId: 1001, lotId: 1, quantity: 11, unit: "قطعة" });
     expect(f.memory.prepare("SELECT quantity,lotId FROM inventory_transactions").all()).toEqual([{ quantity: 11, lotId: 1 }]);
+  });
+
+  it("requires the whole PO line to clear specification review for a fixed legacy receipt", async () => {
+    const before = f.snapshot();
+    await expect(deliver(3, 1, 1)).rejects.toThrow(/دفعة الاستلام المحددة/);
+    expect(f.snapshot()).toEqual(before);
+    expect(f.get("inventory_lots", 1).remainingQuantity).toBe(20);
+    expect(documents).toEqual([]);
+  });
+
+  it("requires the same authorized lot, item, and purchase order before consuming a fixed receipt", async () => {
+    f.memory.exec("UPDATE inventory_lots SET specificationStatus='approved', specificationRejectedRemainingQuantity=0 WHERE id=1");
+    for (const [selected, required] of [[1, 2], [2, 2]]) {
+      const before = f.snapshot();
+      await expect(deliver(3, selected, required)).rejects.toThrow(/دفعة الاستلام المحددة/);
+      expect(f.snapshot()).toEqual(before);
+      expect(f.get("inventory_lots", selected).remainingQuantity).toBe(selected === 1 ? 20 : 6);
+    }
+    await expect(deliver(3, 1, 1)).resolves.toMatchObject({ deliveryDocumentId: 1, lotId: 1, quantity: 3 });
+    expect(f.get("inventory", 2001).quantity).toBe(17);
+    expect(f.get("purchase_order_items", 1001).status).toBe("delivered_to_requester");
+    const after = f.snapshot();
+    await expect(deliver(3, 1, 1)).rejects.toThrow();
+    expect(f.snapshot()).toEqual(after);
+    expect(f.get("inventory_lots", 1).remainingQuantity).toBe(17);
+    expect(documents).toHaveLength(1);
   });
 
   it("rejects twelve before any lot, stock, PO or document is changed", async () => {

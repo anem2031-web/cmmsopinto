@@ -53,6 +53,7 @@ vi.mock("../../client/src/pages/maintenance-teams/ExecutionPanel", () => ({
 }));
 vi.mock("../../client/src/lib/trpc", () => ({
   trpc: {
+    purchaseOrders: { legacyTicketMaterials: { useQuery: () => ({ data: [], refetch: vi.fn() }) } },
     pmv2: {
       warehouse: Object.fromEntries(
         [

@@ -13,10 +13,11 @@ const chunkSize = 500;
 /** Preserve original identities; derive fulfillment from net physical delivery.
  * Only items participating in an actual supplier return are adjusted. */
 export async function activePathBItemsAfterReplacement<T extends PurchaseItem>(
-  items: T[]
+  items: T[],
+  tx?: Pick<NonNullable<Awaited<ReturnType<typeof getDb>>>, "execute">
 ): Promise<T[]> {
   if (!items.length) return items;
-  const db = await getDb();
+  const db = tx ?? await getDb();
   if (!db)
     throw Error("Database unavailable while checking replacement delivery");
   async function read(query: any): Promise<any[]> {

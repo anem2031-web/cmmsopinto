@@ -9,6 +9,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import type { WarehouseSection } from "@shared/maintenance-team-tickets/warehouse-materials";
 import { matchesReturnSearch } from "@/lib/returnSearch";
 import { MaterialRequestMeta } from "@/components/inventory/MaterialRequestMeta";
+import { LegacyTicketMaterialCard } from "./LegacyTicketMaterialCard";
 
 export default function TicketWarehouseRequests({
   ticketId,
@@ -49,40 +50,47 @@ export default function TicketWarehouseRequests({
     !returnsOnly && (search || workReference) ? { search: search || workReference } : undefined,
     { enabled: !!allowed, retry: false, refetchOnWindowFocus: false }
   );
+  const legacy = trpc.purchaseOrders.legacyTicketMaterials.useQuery(undefined, {
+    enabled: !!allowed && !returnsOnly, retry: false, refetchOnWindowFocus: false,
+  });
   const materials = (requests.data ?? []).flatMap(ticket =>
     (ticket.materialNeeds ?? []).map(need => ({ ticket, need }))
   );
   const matching = materials.filter(({ ticket, need }) => matchesReturnSearch(search, ticket.ticketNumber, ticket.title, ticket.teamName,
     ticket.warehouseName, ticket.siteName, ticket.sectionName, ticket.description, need.name, need.unit, need.requestCreatorName));
-  const sorted = [...matching].sort(
-    (a, b) =>
-      Number(b.ticket.ticketId === ticketId) -
-      Number(a.ticket.ticketId === ticketId)
+  const purchases = returnsOnly ? [] : (legacy.data ?? []).filter(row =>
+    matchesReturnSearch(search || workReference, row.ticketNumber, row.poNumber, row.lotCode,
+      row.itemName, row.assignedTechnicianName, row.unit, row.inventoryId)
   );
+  const sorted = [
+    ...matching.map(({ ticket, need }) => ({ kind: "team" as const, ticketId: ticket.ticketId, section: need.section, ticket, need })),
+    ...purchases.map(material => ({ kind: "purchase" as const, ticketId: material.ticketId, section: "ready" as const, material })),
+  ].sort((a, b) => Number(b.ticketId === ticketId) - Number(a.ticketId === ticketId));
   useEffect(() => {
     if (returnsOnly || hasWorkTarget || !ticketId || focused.current === ticketId) return;
     const ticket = requests.data?.find(t => t.ticketId === ticketId);
-    if (!ticket) return;
+    const legacyTicket = legacy.data?.some(row => row.ticketId === ticketId);
+    if (!ticket && (!legacyTicket || requests.isLoading)) return;
     focused.current = ticketId;
-    setSection(ticket.materialNeeds?.[0]?.section ?? "waiting");
+    setSection(ticket?.materialNeeds?.[0]?.section ?? (legacyTicket ? "ready" : "waiting"));
     setLimit(20);
-  }, [ticketId, requests.data, returnsOnly, hasWorkTarget]);
+  }, [ticketId, requests.data, requests.isLoading, legacy.data, returnsOnly, hasWorkTarget]);
   useEffect(() => {
     if (returnsOnly || !hasWorkTarget || !allowed || typeof document === "undefined") return;
     const key = `${workAssignment}:${workNeed}`;
     if (workFocused.current === key) return;
-    const row = sorted.find(({ ticket, need }) => Number(ticket.assignmentId) === workAssignment && Number(need.needId) === workNeed);
+    const row = sorted.find(m => m.kind === "team" && Number(m.ticket.assignmentId) === workAssignment && Number(m.need.needId) === workNeed);
     if (!row) return;
-    const sectionRows = sorted.filter(m => m.need.section === row.need.section);
+    const sectionRows = sorted.filter(m => m.section === row.section);
     const requiredLimit = Math.max(20, sectionRows.indexOf(row) + 1);
-    if (section !== row.need.section) { setSection(row.need.section); setLimit(requiredLimit); return; }
+    if (section !== row.section) { setSection(row.section); setLimit(requiredLimit); return; }
     if (limit < requiredLimit) { setLimit(requiredLimit); return; }
     const target = document.getElementById(`ticket-material-${workAssignment}-${workNeed}`);
     if (!target) return;
     workFocused.current = key; target.setAttribute("tabindex", "-1");
     target.classList.add("ring-2", "ring-violet-400", "scroll-mt-6");
     target.scrollIntoView?.({ block: "center" }); target.focus?.({ preventScroll: true });
-  }, [requests.data, section, limit, search, returnsOnly, allowed, hasWorkTarget, workAssignment, workNeed]);
+  }, [requests.data, legacy.data, section, limit, search, returnsOnly, allowed, hasWorkTarget, workAssignment, workNeed]);
   if (loading || (allowed && requests.isLoading))
     return <p className="p-6">{t.common.loading}</p>;
   if (!allowed)
@@ -116,12 +124,12 @@ export default function TicketWarehouseRequests({
         </div>}
         <Button
           variant="outline"
-          disabled={requests.isFetching}
+          disabled={requests.isFetching || (!returnsOnly && legacy.isFetching)}
           onClick={() =>
             void Promise.all([
               requests.refetch(),
               utils.ticketTeamExecution.details.invalidate(),
-              ...(returnsOnly ? [] : [utils.ticketTeamExecution.balances.invalidate()]),
+              ...(returnsOnly ? [] : [legacy.refetch(), utils.ticketTeamExecution.balances.invalidate()]),
             ])
           }
         >
@@ -145,16 +153,22 @@ export default function TicketWarehouseRequests({
             <TabsTrigger key={value} value={value} className="gap-2 py-3">
               {labels[index]}{" "}
               <Badge variant="secondary">
-                {matching.filter(m => m.need.section === value).length}
+                {value === "ready" && (legacy.isLoading || legacy.error) ? "—" : sorted.filter(m => m.section === value).length}
               </Badge>
             </TabsTrigger>
           ))}
         </TabsList>}
         {sections.map(value => {
-          const rows = sorted.filter(m => m.need.section === value);
+          const rows = sorted.filter(m => m.section === value);
           return (
             <TabsContent key={value} value={value} className="space-y-4">
-              {!rows.length && !(returnsOnly && requests.error) && (
+              {value === "ready" && legacy.isLoading && <p role="status">{t.common.loading}</p>}
+              {value === "ready" && legacy.error && <p role="alert" className="text-destructive">
+                {l("تعذّر تحميل مواد الشراء المرتبطة بالبلاغات. حدّث القائمة للمحاولة مجددًا.",
+                  "Purchase-linked ticket materials could not be loaded. Refresh the list to retry.",
+                  "ٹکٹوں سے منسلک خریداری کا مواد لوڈ نہیں ہو سکا۔ دوبارہ کوشش کے لیے فہرست تازہ کریں۔")}
+              </p>}
+              {!rows.length && !(value === "ready" && (legacy.isLoading || legacy.error || requests.error)) && !(returnsOnly && requests.error) && (
                 <p className="rounded-xl border bg-card p-6 text-muted-foreground">
                   {l(
                     "لا توجد طلبات مواد لتذاكر الصيانة في هذا القسم.",
@@ -163,7 +177,20 @@ export default function TicketWarehouseRequests({
                   )}
                 </p>
               )}
-              {rows.slice(0, limit).map(({ ticket, need }) => (
+              {rows.slice(0, limit).map(row => {
+                if (row.kind === "purchase") return <LegacyTicketMaterialCard
+                  key={`purchase-${row.material.purchaseItemId}`}
+                  material={row.material}
+                  readOnly={user!.role === "senior_management"}
+                  onIssued={() => {
+                    utils.purchaseOrders.legacyTicketMaterials.setData(undefined, current =>
+                      current?.filter(material => material.purchaseItemId !== row.material.purchaseItemId)
+                    );
+                    void Promise.all([legacy.refetch(), requests.refetch(), utils.ticketTeamExecution.balances.invalidate()]);
+                  }}
+                />;
+                const { ticket, need } = row;
+                return (
                 <div
                   key={`${ticket.assignmentId}:${need.needId}`}
                   id={`ticket-material-${ticket.assignmentId}-${need.needId}`}
@@ -210,10 +237,14 @@ export default function TicketWarehouseRequests({
                     mode="warehouse"
                     warehouseSection={value}
                     returnsOnly={returnsOnly}
-                    onChanged={() => void requests.refetch()}
+                    onChanged={() => {
+                      void requests.refetch();
+                      if (!returnsOnly) void legacy.refetch();
+                    }}
                   />}
                 </div>
-              ))}
+                );
+              })}
               {rows.length > limit && (
                 <Button
                   variant="outline"

@@ -135,18 +135,19 @@ export async function syncPathBTicketFromTicketId(
   ticketId: number,
   actorId: number,
   notes = "مزامنة حالة البلاغ مع دورة طلب الشراء",
+  tx?: any,
 ): Promise<void> {
-  const ticket = await db.getTicketById(ticketId);
+  const ticket = await db.getTicketById(ticketId, tx);
   if (!ticket || ticket.maintenancePath !== "B") return;
   if (TERMINAL_TICKET_STATUSES.has(ticket.status)) return;
 
   // Team execution owns its status; procurement progress must not reset its approved result.
-  if (await readTeamTicketExecution(ticket)) return;
+  if (await readTeamTicketExecution(ticket, undefined, tx)) return;
 
-  const linkedOrders = await db.getPurchaseOrdersByTicketId(ticketId);
+  const linkedOrders = await db.getPurchaseOrdersByTicketId(ticketId, tx);
   const allItems = await activePathBItemsAfterReplacement((
-    await Promise.all(linkedOrders.map((linked: any) => db.getPOItems(linked.id)))
-  ).flat());
+    await Promise.all(linkedOrders.map((linked: any) => db.getPOItems(linked.id, tx)))
+  ).flat(), tx);
 
   const nextStatus = derivePathBTicketPurchaseStatus({
     purchaseOrders: linkedOrders.map((linked: any) => ({ id: linked.id, status: linked.status })),
@@ -155,16 +156,16 @@ export async function syncPathBTicketFromTicketId(
 
   // حتى لو كان رأس البلاغ بالفعل في nextStatus، قد يكون بند التنفيذ الوحيد
   // متأخرًا بسبب إجراء legacy سابق. نزامنه أولًا ثم نتجنب History مكررًا.
-  await db.syncSingleTicketItem(ticket.id, { status: nextStatus });
+  await db.syncSingleTicketItem(ticket.id, { status: nextStatus }, tx);
   if (nextStatus === ticket.status) return;
-  await db.updateTicket(ticket.id, { status: nextStatus });
+  await db.updateTicket(ticket.id, { status: nextStatus }, tx);
   await db.addTicketStatusHistory({
     ticketId: ticket.id,
     fromStatus: ticket.status,
     toStatus: nextStatus,
     changedById: actorId,
     notes,
-  });
+  }, tx);
 }
 
 /**
@@ -177,18 +178,19 @@ export async function syncPathBTicketItemFromItemId(
   ticketItemId: number,
   actorId: number,
   notes = "مزامنة حالة البند مع دورة طلب الشراء",
+  tx?: any,
 ): Promise<void> {
-  const item = await db.getTicketItemById(ticketItemId);
+  const item = await db.getTicketItemById(ticketItemId, tx);
   if (!item || item.maintenancePath !== "B") return;
   if (TERMINAL_TICKET_STATUSES.has(item.status)) return;
 
-  const parentTicket = await db.getTicketById(item.ticketId);
-  if (parentTicket && await readTeamTicketExecution(parentTicket,item.id)) return;
+  const parentTicket = await db.getTicketById(item.ticketId, tx);
+  if (parentTicket && await readTeamTicketExecution(parentTicket, item.id, tx)) return;
 
-  const linkedOrders = await db.getPurchaseOrdersByTicketItemId(ticketItemId);
+  const linkedOrders = await db.getPurchaseOrdersByTicketItemId(ticketItemId, tx);
   const allItems = await activePathBItemsAfterReplacement((
-    await Promise.all(linkedOrders.map((linked: any) => db.getPOItems(linked.id)))
-  ).flat());
+    await Promise.all(linkedOrders.map((linked: any) => db.getPOItems(linked.id, tx)))
+  ).flat(), tx);
 
   const nextStatus = derivePathBTicketPurchaseStatus({
     purchaseOrders: linkedOrders.map((linked: any) => ({ id: linked.id, status: linked.status })),
@@ -196,17 +198,17 @@ export async function syncPathBTicketItemFromItemId(
   });
 
   if (nextStatus === item.status) return;
-  await db.updateTicketItem(item.id, { status: nextStatus });
+  await db.updateTicketItem(item.id, { status: nextStatus }, tx);
   await db.addTicketStatusHistory({
     ticketId: item.ticketId,
     fromStatus: item.status,
     toStatus: nextStatus,
     changedById: actorId,
     notes: `بند ${item.itemNumber} — ${notes}`,
-  });
+  }, tx);
 
   if (item.itemNumber === 1) {
-    await db.updateTicket(item.ticketId, { status: nextStatus });
+    await db.updateTicket(item.ticketId, { status: nextStatus }, tx);
   }
 }
 
@@ -214,14 +216,15 @@ export async function syncPathBTicketFromPurchaseOrder(
   purchaseOrderId: number,
   actorId: number,
   notes = "مزامنة حالة البلاغ مع دورة طلب الشراء",
+  tx?: any,
 ): Promise<void> {
-  const po = await db.getPurchaseOrderById(purchaseOrderId);
+  const po = await db.getPurchaseOrderById(purchaseOrderId, tx);
   if (!po?.ticketId) return;
   if (po.ticketItemId) {
-    await syncPathBTicketItemFromItemId(po.ticketItemId, actorId, notes);
+    await syncPathBTicketItemFromItemId(po.ticketItemId, actorId, notes, tx);
     return;
   }
-  await syncPathBTicketFromTicketId(po.ticketId, actorId, notes);
+  await syncPathBTicketFromTicketId(po.ticketId, actorId, notes, tx);
 }
 
 export async function assertPathBMaterialsDeliveredToTechnician(ticketId: number): Promise<void> {

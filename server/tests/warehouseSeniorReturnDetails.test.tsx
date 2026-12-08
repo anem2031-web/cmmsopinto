@@ -11,6 +11,7 @@ vi.mock("../../client/src/_core/hooks/useAuth", () => ({ useAuth: () => ({ authe
 vi.mock("../../client/src/contexts/LanguageContext", () => ({ useTranslation: () => ({ language: view.language, dir: view.language === "en" ? "ltr" : "rtl", t: { common: { loading: "Loading", refresh: "Refresh" } } }) }));
 vi.mock("../../client/src/pages/maintenance-teams/ExecutionPanel", () => ({ ExecutionPanel: () => <p>UNCHANGED-WAREHOUSE-EXECUTION</p> }));
 vi.mock("../../client/src/lib/trpc", () => ({ trpc: {
+  purchaseOrders: { legacyTicketMaterials: { useQuery: () => ({ data: [] }) } },
   useUtils: () => ({ ticketTeamExecution: { details: { invalidate: vi.fn() }, balances: { invalidate: vi.fn() } } }),
   ticketTeamAssignments: { warehouseRequests: { useQuery: (input: any, options: any) => { view.queryCalls.push({ input, options }); return { data: view.rows, isLoading: false, isFetching: false, refetch: vi.fn() }; } } },
 } }));

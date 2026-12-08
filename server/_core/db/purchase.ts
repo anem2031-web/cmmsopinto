@@ -596,8 +596,8 @@ export async function getPurchaseOrders(filters?: {
 
 
 /** Whether at least one purchase order is linked to a maintenance ticket. */
-export async function getPurchaseOrdersByTicketId(ticketId: number) {
-  const db = await getDb();
+export async function getPurchaseOrdersByTicketId(ticketId: number, tx?: Pick<NonNullable<Awaited<ReturnType<typeof getDb>>>, "select">) {
+  const db = tx ?? await getDb();
   if (!db) return [];
   return db
     .select()
@@ -611,8 +611,8 @@ export async function getPurchaseOrdersByTicketId(ticketId: number) {
  * الجهات (2026-08-08). تُستخدم بدل getPurchaseOrdersByTicketId عندما يكون
  * الطلب مرتبطًا ببند تحديدًا لا بالبلاغ كاملًا (فرز متعدد الجهات).
  */
-export async function getPurchaseOrdersByTicketItemId(ticketItemId: number) {
-  const db = await getDb();
+export async function getPurchaseOrdersByTicketItemId(ticketItemId: number, tx?: Pick<NonNullable<Awaited<ReturnType<typeof getDb>>>, "select">) {
+  const db = tx ?? await getDb();
   if (!db) return [];
   return db
     .select()

@@ -554,8 +554,8 @@ export async function getTicketWorkflowManagerUsers(ticket: {
 // ============================================================
 // TICKET STATUS HISTORY
 // ============================================================
-export async function addTicketStatusHistory(data: { ticketId: number; fromStatus?: string; toStatus: string; changedById: number; notes?: string }) {
-  const db = await getDb();
+export async function addTicketStatusHistory(data: { ticketId: number; fromStatus?: string; toStatus: string; changedById: number; notes?: string }, tx?: any) {
+  const db = tx ?? await getDb();
   if (!db) return;
   await db.insert(ticketStatusHistory).values(data);
 }

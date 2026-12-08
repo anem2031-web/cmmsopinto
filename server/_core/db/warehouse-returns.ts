@@ -1315,6 +1315,8 @@ export async function issueDelivery(params: {
   deliveredToId?:       number;
   purchaseOrderItemId?: number;
   pscmFulfillment?:     true;
+  /** A server-selected historical receipt must fully complete this exact purchase line. */
+  requiredReceiptLotId?: number;
   ticketId?:            number;
   ticketItemId?:        number;
   pmv2TaskItemId?:      number;
@@ -1354,7 +1356,10 @@ export async function issueDelivery(params: {
     throw new Error("توزيع تكلفة الصرف حسب اللوت يتطلب تفعيل تتبع الدفعات");
   }
 
-  const referenceTx = params.pscmFulfillment ? existingTx : undefined;
+  if (params.requiredReceiptLotId != null && (!existingTx || !lotsEnabled || !params.markPurchaseOrderItemDelivered || !params.purchaseOrderItemId)) {
+    throw new Error("يتطلب تسليم احتياج البلاغ دفعة استلام محددة وبند شراء داخل معاملة");
+  }
+  const referenceTx = params.pscmFulfillment || params.requiredReceiptLotId != null ? existingTx : undefined;
   const performer = await getUserById(params.performedById, referenceTx);
   const receiver = params.deliveredToId ? await getUserById(params.deliveredToId, referenceTx) : null;
 
@@ -1429,6 +1434,11 @@ export async function issueDelivery(params: {
           quantity: deliveryQuantity,
         })
       : null;
+    if (params.requiredReceiptLotId != null && (!shouldMarkPurchaseOrderItemDelivered ||
+      consumedLot?.lotId !== params.requiredReceiptLotId || consumedLot.sourceType !== "receipt" ||
+      consumedLot.purchaseOrderItemId !== params.purchaseOrderItemId || consumedLot.purchaseOrderId !== purchaseOrderId)) {
+      throw new Error("تعذر استكمال بند الشراء من دفعة الاستلام المحددة لهذا البلاغ");
+    }
     if (params.pscmFulfillment && (consumedLot?.purchaseOrderItemId !== params.purchaseOrderItemId ||
       consumedLot?.purchaseOrderId !== purchaseOrderId || consumedLot?.sourceType !== "receipt")) {
       throw new Error("الدفعة المصروفة لا تخص استلام احتياج PSCM");

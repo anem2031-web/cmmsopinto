@@ -22,6 +22,7 @@ import { purchaseItemNeedTimingShape, validatePurchaseItemNeedTiming } from "./i
 import { and, eq, sql } from "drizzle-orm";
 import { itPurchaseNeeds, purchaseOrderItems, purchaseOrders, users, procurementComments } from "../../../drizzle/schema";
 import { TRPCError } from "@trpc/server";
+import { issueLegacyTicketMaterial, legacyTicketIssueInput, warehouseLegacyMaterials, type DeliveryNotification } from "./legacy-ticket-material-issue";
 import { z } from "zod";
 import { router, protectedProcedure, managerProcedure, warehouseProcedure, delegateProcedure, inventoryReadProcedure } from "../_shared/procedures";
 import * as db from "../../_core/db";
@@ -616,15 +617,18 @@ async function getInventoryTicketDeliveryContext(
 async function assertActualDeliveryRecipient(
   deliveredToId?: number | null,
   linkedTicket?: any | null,
+  tx?: any,
 ): Promise<any> {
-  if (linkedTicket) await assertLegacyTeamExecutionAllowed(linkedTicket);
+  if (linkedTicket) await assertLegacyTeamExecutionAllowed(linkedTicket, undefined, "execution", tx);
   if (!hasActualDeliveryRecipient(deliveredToId)) {
     throw new TRPCError({
       code: "BAD_REQUEST",
       message: "يجب اختيار الفني المستلم فعليًا قبل تأكيد التسليم",
     });
   }
-  const recipient = await db.getUserById(Number(deliveredToId));
+  const recipient = tx
+    ? (await tx.select().from(users).where(eq(users.id, Number(deliveredToId))).for("update"))[0]
+    : await db.getUserById(Number(deliveredToId));
   if (!recipient || (recipient as any).isActive === 0) {
     throw new TRPCError({ code: "BAD_REQUEST", message: "الفني المستلم غير موجود أو غير نشط" });
   }
@@ -662,8 +666,11 @@ async function syncAndNotifyTicketMaterialDelivery(params: {
 
   const justUnlockedRepair =
     before?.status !== "received_warehouse" && after.status === "received_warehouse";
-  if (!justUnlockedRepair) return after.status;
+  if (justUnlockedRepair) await notifyTicketMaterialDelivery(after, params);
+  return after.status;
+}
 
+async function notifyTicketMaterialDelivery(after: any, params: DeliveryNotification): Promise<void> {
   if (after.assignedToId) {
     await db.createNotification({
       userId: after.assignedToId,
@@ -695,8 +702,6 @@ async function syncAndNotifyTicketMaterialDelivery(params: {
       relatedTicketId: after.id,
     });
   }
-
-  return after.status;
 }
 
 
@@ -3074,6 +3079,11 @@ list: protectedProcedure.input(z.object({
   // المستلم إلزامي. عند وجود حلقة ربط مع بلاغ B يُحدَّث بند الطلب ويُفتح
   // مسار الإصلاح بعد اكتمال تسليم جميع الأصناف الفعالة، بينما يبقى الرصيد
   // الزائد في المخزون دون ربط لاحق بالبلاغ القديم.
+  legacyTicketMaterials: protectedProcedure.query(({ ctx }) => warehouseLegacyMaterials(ctx.authenticatedUser ?? ctx.user)),
+
+  issueLegacyTicketMaterial: warehouseProcedure.input(legacyTicketIssueInput).mutation(({ ctx, input }) =>
+    issueLegacyTicketMaterial(input, ctx.authenticatedUser ?? ctx.user, assertActualDeliveryRecipient, notifyTicketMaterialDelivery)),
+
   deliverInventoryItem: warehouseProcedure.input(inventoryDeliveryInput).mutation(async ({ input, ctx }) => deliverInventoryLine(input, ctx)),
 
   deliverInventoryBook: createBookIssueProcedure(db.getDb,deliverInventoryLine,finishInventoryLine),

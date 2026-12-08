@@ -305,10 +305,10 @@ describe("Original operational links select the exact existing action without a 
     run(); expect(lookup).toHaveBeenCalledWith("work-operational-line-12"); expect(scroll).toHaveBeenCalledOnce();
   });
   it("selects the material's current section before focusing it, never another need on the ticket", () => {
-    const item = { ticket: { assignmentId: 30 }, need: { needId: 40, section: "ready" } };
+    const item = { kind: "team", section: "ready", ticket: { assignmentId: 30 }, need: { needId: 40, section: "ready" } };
     const setSection = vi.fn(), setLimit = vi.fn(), scroll = vi.fn(), lookup = vi.fn(() => ({ setAttribute: vi.fn(), classList: { add: vi.fn() }, scrollIntoView: scroll, focus: vi.fn() }));
     const scope = { returnsOnly: false, hasWorkTarget: true, allowed: true, workFocused: { current: "" }, workAssignment: 30, workNeed: 40,
-      sorted: [item], section: "waiting", limit: 20, setSection, setLimit, Number, Math, document: { getElementById: lookup } };
+      sorted: [{ kind: "purchase", section: "ready", material: { purchaseItemId: 40 } }, item], section: "waiting", limit: 20, setSection, setLimit, Number, Math, document: { getElementById: lookup } };
     const script = effect("client/src/pages/maintenance-teams/TicketWarehouseRequests.tsx", "workFocused.current");
     vm.runInNewContext(script, scope)(); expect(setSection).toHaveBeenCalledWith("ready"); expect(lookup).not.toHaveBeenCalled();
     vm.runInNewContext(script, { ...scope, section: "ready" })();

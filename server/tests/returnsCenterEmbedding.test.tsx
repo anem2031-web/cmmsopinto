@@ -58,6 +58,7 @@ vi.mock("../../client/src/lib/trpc", () => {
       recipients: query("pscmRecipients", () => []),
     },
     ticketTeamAssignments: { warehouseRequests: query("tickets", () => fixture.tickets) },
+    purchaseOrders: { legacyTicketMaterials: query("legacyMaterials", () => []) },
     operationalIssues: {
       list: query("operationalList", () => ({ enabled: true, orders: fixture.orders })), detail: query("operationalDetail", () => fixture.detail),
       availability: query("availability", () => ({ items: [] })), approve: mutation(), returnMaterial: mutation(input => { fixture.returnInput = input; }),
@@ -123,6 +124,9 @@ describe("returns-only embeds reuse their original source panels", () => {
     const html = renderToStaticMarkup(<TicketWarehouseRequests section="returns" embedded search="س" />);
     expect(html).toContain("need3"); expect(html).not.toContain("need1"); expect(html).not.toContain("need2");
     expect(html).not.toContain("جاهزة للصرف"); expect(fixture.panels).toHaveLength(1);
+    expect(fixture.queries.find(row => row.name === "legacyMaterials").options.enabled).toBe(false);
+    button("تحديث").onClick();
+    expect(fixture.refetches).not.toContain("legacyMaterials");
     expect(fixture.panels[0]).toMatchObject({ assignmentId: 31, warehouseNeedId: 3, warehouseSection: "returns", returnsOnly: true, actorId: 7, role: "warehouse" });
   });
   it("retains all original ticket tabs and default waiting section without props", () => {

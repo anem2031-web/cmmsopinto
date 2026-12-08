@@ -3,6 +3,7 @@ import { trpc } from "@/lib/trpc";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import type { SupportedLanguage } from "@/contexts/LanguageContext";
 
 let allocationKeyCounter = 0;
 
@@ -79,8 +80,8 @@ export function buildIssueCostAllocationPayload(
   }];
 }
 
-function formatMoney(value: number): string {
-  return new Intl.NumberFormat("ar-SA", {
+function formatMoney(value: number, language: SupportedLanguage): string {
+  return new Intl.NumberFormat(language === "ar" ? "ar-SA" : language, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }).format(Number.isFinite(value) ? value : 0);
@@ -92,21 +93,27 @@ export function IssueCostAllocationEditor({
   totalQuantity,
   lotUnitCost,
   unitLabel,
+  fixedTicketDestination,
+  language = "ar",
 }: {
   value: IssueCostAllocationDraft[];
   onChange: (next: IssueCostAllocationDraft[]) => void;
   totalQuantity: number;
   lotUnitCost: number;
   unitLabel?: string;
+  fixedTicketDestination?: { siteId: number | null; sectionId: number | null; assetId: number | null };
+  language?: SupportedLanguage;
 }) {
+  const l = (ar: string, en: string, ur: string) => language === "ar" ? ar : language === "ur" ? ur : en;
   const { data: sites = [] } = trpc.sites.list.useQuery();
   const { data: sections = [] } = trpc.sections.list.useQuery(undefined);
   const { data: assets = [] } = trpc.assets.list.useQuery({});
-  const status = trpc.materialCosts.status.useQuery();
+  const status = trpc.materialCosts.status.useQuery(undefined, { enabled: !fixedTicketDestination });
   const [ticketSearch, setTicketSearch] = useState("");
   const [searchValue, setSearchValue] = useState("");
   useEffect(() => { const timer = setTimeout(() => setSearchValue(ticketSearch), 300); return () => clearTimeout(timer); }, [ticketSearch]);
-  const targets = trpc.materialCosts.issueTargets.useQuery({ search: searchValue }, { enabled: status.data?.enabled === true });
+  const allowTicketSelection = !fixedTicketDestination && status.data?.enabled === true;
+  const targets = trpc.materialCosts.issueTargets.useQuery({ search: searchValue }, { enabled: allowTicketSelection });
   // حماية من أي state قديم أثناء hot reload: هذه الواجهة تقبل جهة واحدة فقط.
   useEffect(() => {
     if (value.length === 1) return;
@@ -160,14 +167,16 @@ export function IssueCostAllocationEditor({
   return (
     <div className="rounded-lg border bg-muted/20 p-3 space-y-4">
       <div className="space-y-1">
-        <p className="text-sm font-semibold">تحميل تكلفة الصرف</p>
+        <p className="text-sm font-semibold">{l("تحميل تكلفة الصرف", "Issue cost allocation", "اجرا کی لاگت")}</p>
         <p className="text-xs text-muted-foreground">
-          حدّد الجهة المستفيدة من كامل كمية الصرف. الموقع والقسم إلزاميان، والأصل اختياري. التكلفة تُحسب تلقائيًا من اللوت المصروف.
+          {l("حدّد الجهة المستفيدة من كامل كمية الصرف. الموقع والقسم إلزاميان، والأصل اختياري. التكلفة تُحسب تلقائيًا من اللوت المصروف.",
+            "The full quantity is charged to one site and section at the issued lot’s cost. The asset is optional.",
+            "پوری مقدار کی لاگت جاری کردہ لاٹ کے نرخ پر ایک مقام اور شعبے پر عائد ہوتی ہے۔ اثاثہ اختیاری ہے۔")}
         </p>
       </div>
 
       <div className="rounded-md border bg-background p-3 space-y-3">
-        {status.data?.enabled && <div className="space-y-2">
+        {allowTicketSelection && <div className="space-y-2">
           <Label>مرجع الصرف — بلاغ بالاسم أو صرف مستقل</Label>
           <Input value={ticketSearch} onChange={event => setTicketSearch(event.target.value)} placeholder="بحث برقم البلاغ أو عنوانه" />
           <Select value={row.ticketItemId || "__independent__"} onValueChange={id => {
@@ -184,9 +193,9 @@ export function IssueCostAllocationEditor({
           <p className="text-xs text-muted-foreground">اختيار بلاغ يثبت جهته المستفيدة. احتياجات الفرق وPMV2 تُصرف من مساراتها الحالية؛ ارتباط B القائم له الأولوية ولا يمكن تحويله لبلاغ آخر.</p>
         </div>}
         <div className="space-y-1">
-          <Label className="text-xs">كمية الصرف</Label>
+          <Label className="text-xs">{l("كمية الصرف", "Issue quantity", "اجرا کی مقدار")}</Label>
           <Input
-            value={normalizedQuantity > 0 ? `${normalizedQuantity} ${unitLabel || "وحدة"}` : "أدخل الكمية أعلاه أولًا"}
+            value={normalizedQuantity > 0 ? `${normalizedQuantity} ${unitLabel || l("وحدة", "unit", "اکائی")}` : l("أدخل الكمية أعلاه أولًا", "Enter the quantity above first", "پہلے اوپر مقدار درج کریں")}
             readOnly
             disabled
             className="bg-muted/40"
@@ -194,17 +203,19 @@ export function IssueCostAllocationEditor({
         </div>
 
         <div className="space-y-1">
-          <Label className="text-xs">الموقع *</Label>
+          <Label className="text-xs">{l("الموقع *", "Site *", "مقام *")}</Label>
           <Select
-            disabled={!!row.ticketItemId}
+            disabled={!!row.ticketItemId || !!fixedTicketDestination?.siteId}
             value={row.beneficiarySiteId || undefined}
             onValueChange={site => updateRow({
               beneficiarySiteId: site,
-              beneficiarySectionId: "",
-              beneficiaryAssetId: "",
+              beneficiarySectionId: fixedTicketDestination?.sectionId ? String(fixedTicketDestination.sectionId) : "",
+              beneficiaryAssetId: fixedTicketDestination?.assetId ? String(fixedTicketDestination.assetId) : "",
             })}
           >
-            <SelectTrigger><SelectValue placeholder="اختر الموقع" /></SelectTrigger>
+            <SelectTrigger><SelectValue placeholder={l("اختر الموقع", "Choose site", "مقام منتخب کریں")}>
+              {fixedTicketDestination?.siteId ? sites.find(site => site.id === fixedTicketDestination.siteId)?.name || `#${fixedTicketDestination.siteId}` : undefined}
+            </SelectValue></SelectTrigger>
             <SelectContent>
               {activeSites.map((site: any) => (
                 <SelectItem key={site.id} value={String(site.id)}>{site.name}</SelectItem>
@@ -214,16 +225,18 @@ export function IssueCostAllocationEditor({
         </div>
 
         <div className="space-y-1">
-          <Label className="text-xs">القسم *</Label>
+          <Label className="text-xs">{l("القسم *", "Section *", "شعبہ *")}</Label>
           <Select
-            disabled={!siteId || !!row.ticketItemId}
+            disabled={!siteId || !!row.ticketItemId || !!fixedTicketDestination?.sectionId}
             value={row.beneficiarySectionId || undefined}
             onValueChange={section => updateRow({
               beneficiarySectionId: section,
-              beneficiaryAssetId: "",
+              beneficiaryAssetId: fixedTicketDestination?.assetId ? String(fixedTicketDestination.assetId) : "",
             })}
           >
-            <SelectTrigger><SelectValue placeholder={siteId ? "اختر القسم" : "اختر الموقع أولًا"} /></SelectTrigger>
+            <SelectTrigger><SelectValue placeholder={siteId ? l("اختر القسم", "Choose section", "شعبہ منتخب کریں") : l("اختر الموقع أولًا", "Choose a site first", "پہلے مقام منتخب کریں")}>
+              {fixedTicketDestination?.sectionId ? sections.find(section => section.id === fixedTicketDestination.sectionId)?.name || `#${fixedTicketDestination.sectionId}` : undefined}
+            </SelectValue></SelectTrigger>
             <SelectContent>
               {availableSections.map((section: any) => (
                 <SelectItem key={section.id} value={String(section.id)}>{section.name}</SelectItem>
@@ -233,17 +246,19 @@ export function IssueCostAllocationEditor({
         </div>
 
         <div className="space-y-1">
-          <Label className="text-xs">الأصل (اختياري)</Label>
+          <Label className="text-xs">{l("الأصل (اختياري)", "Asset (optional)", "اثاثہ (اختیاری)")}</Label>
           <Select
-            disabled={!siteId || !sectionId || !!row.ticketItemId}
+            disabled={!siteId || !sectionId || !!row.ticketItemId || !!fixedTicketDestination?.assetId}
             value={row.beneficiaryAssetId || "__none__"}
             onValueChange={asset => updateRow({
               beneficiaryAssetId: asset === "__none__" ? "" : asset,
             })}
           >
-            <SelectTrigger><SelectValue placeholder={sectionId ? "بدون أصل" : "اختر القسم أولًا"} /></SelectTrigger>
+            <SelectTrigger><SelectValue placeholder={sectionId ? l("بدون أصل", "No asset", "کوئی اثاثہ نہیں") : l("اختر القسم أولًا", "Choose a section first", "پہلے شعبہ منتخب کریں")}>
+              {fixedTicketDestination?.assetId ? assets.find(asset => asset.id === fixedTicketDestination.assetId)?.name || `#${fixedTicketDestination.assetId}` : undefined}
+            </SelectValue></SelectTrigger>
             <SelectContent>
-              <SelectItem value="__none__">بدون أصل</SelectItem>
+              <SelectItem value="__none__">{l("بدون أصل", "No asset", "کوئی اثاثہ نہیں")}</SelectItem>
               {availableAssets.map((asset: any) => (
                 <SelectItem key={asset.id} value={String(asset.id)}>
                   {asset.name}{asset.assetNumber ? ` — ${asset.assetNumber}` : ""}
@@ -255,12 +270,12 @@ export function IssueCostAllocationEditor({
 
         <div className="rounded-md border bg-muted/30 px-3 py-2 text-xs space-y-1">
           <div className="flex items-center justify-between gap-3">
-            <span className="text-muted-foreground">تكلفة وحدة اللوت</span>
-            <strong>{formatMoney(lotUnitCost)} ر.س</strong>
+            <span className="text-muted-foreground">{l("تكلفة وحدة اللوت", "Lot unit cost", "لاٹ میں فی اکائی لاگت")}</span>
+            <strong>{formatMoney(lotUnitCost, language)} {l("ر.س", "SAR", "ریال")}</strong>
           </div>
           <div className="flex items-center justify-between gap-3">
-            <span className="text-muted-foreground">تكلفة الصرف لهذه الجهة</span>
-            <strong className="text-foreground">{formatMoney(totalCost)} ر.س</strong>
+            <span className="text-muted-foreground">{l("تكلفة الصرف لهذه الجهة", "Cost charged to this beneficiary", "مستفید شعبے کی کل لاگت")}</span>
+            <strong className="text-foreground">{formatMoney(totalCost, language)} {l("ر.س", "SAR", "ریال")}</strong>
           </div>
         </div>
       </div>
