@@ -203,8 +203,8 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
   const [manualEntrySelected, setManualEntrySelected] = useState(false);
   const [manualItemsInitialized, setManualItemsInitialized] = useState(false);
   const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
-  // 2B-2: قرار هوية المورد يتم في شاشة مراجعة الفاتورة. اسم الفاتورة يبقى
-  // Snapshot كما هو، بينما selectedSupplier هو رابط Supplier Master.
+  // 2B-2: قرار هوية المورد يتم في شاشة مراجعة الفاتورة. اختيار المورد المركزي
+  // يملأ بياناته في الحقول، ويحتفظ بالرابط عبر selectedSupplier.
   const [selectedSupplier, setSelectedSupplier] = useState<SupplierMatch | null>(null);
   const [isNewSupplier, setIsNewSupplier] = useState(false);
   // 2B-3 fix: SKU المورد قد يُكتب بعد فتح شاشة الأصناف. نعيد فحص ذاكرة
@@ -1082,7 +1082,7 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
                         <Building2 className="w-4 h-4" /> تحديد المورد المركزي
                       </p>
                       <p className="text-xs text-muted-foreground mt-0.5">
-                        نحتفظ باسم الفاتورة كما هو، ونربطه بالمورد المعتمد في الكتالوج.
+                        ابحث بالاسم أو الرقم الضريبي، ثم اختر المورد لتعبئة بياناته المعتمدة.
                       </p>
                     </div>
                     {isMatchingSuppliers && <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" />}
@@ -1109,7 +1109,16 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
                             <button
                               key={match.id}
                               type="button"
-                              onClick={() => { setSelectedSupplier(match); setIsNewSupplier(false); }}
+                              onClick={() => {
+                                setSelectedSupplier(match);
+                                setIsNewSupplier(false);
+                                setInvoiceData(previous => ({
+                                  ...previous,
+                                  vendorName: match.nameAr,
+                                  vendorNameEn: match.nameEn || undefined,
+                                  vendorTaxNumber: match.taxNumber || "",
+                                }));
+                              }}
                               className="w-full text-right rounded-md border bg-background hover:bg-muted/60 p-2.5 transition-colors"
                             >
                               <div className="flex items-center justify-between gap-2">
@@ -1324,7 +1333,7 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
 
               <div className="space-y-2">
                 {invoiceData.vendorName && (
-                  <SummaryRow label="اسم المورد في الفاتورة" value={invoiceData.vendorName} />
+                  <SummaryRow label="اسم المورد" value={invoiceData.vendorName} />
                 )}
                 <SummaryRow
                   label="هوية المورد"
