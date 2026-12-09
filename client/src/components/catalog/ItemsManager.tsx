@@ -206,6 +206,7 @@ export default function ItemsManager({ createDialog }: { createDialog?: CatalogI
   const { t, language } = useTranslation();
   const text = getCatalogItemsText(language);
 
+  const canReadItemBook = Number(user?.isActive) === 1 && ["owner", "admin", "warehouse", "maintenance_manager", "senior_management", "observer"].includes(user?.role || "");
   const [isDialogOpen, setIsDialogOpen] = useState(!!createDialog);
   const [viewItem, setViewItem] = useState<any | null>(null);
   const [previewImage, setPreviewImage] = useState<{ url: string; alt: string } | null>(null);
@@ -957,7 +958,7 @@ export default function ItemsManager({ createDialog }: { createDialog?: CatalogI
         open={!!viewItem}
         onOpenChange={(open) => { if (!open) setViewItem(null); }}
       >
-        <DialogContent dir={language === "en" ? "ltr" : "rtl"} className="max-w-md">
+        <DialogContent dir={language === "en" ? "ltr" : "rtl"} className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
           <DialogHeader>
             <DialogTitle>{text.viewItem}</DialogTitle>
           </DialogHeader>
@@ -1033,6 +1034,13 @@ export default function ItemsManager({ createDialog }: { createDialog?: CatalogI
                   <p className="text-sm text-muted-foreground mb-2">{text.suppliers}</p>
                   <SupplierPickerSection itemId={viewItem.id} />
                 </div>
+              )}
+
+              {viewItem?.id && canReadItemBook && (
+                <section className="border-t pt-3 space-y-2" aria-label={text.itemBookDetails}>
+                  <h3 className="font-semibold">{text.itemBookDetails}</h3>
+                  <InventoryBookPages key={viewItem.id} catalogItemId={Number(viewItem.id)} language={language} />
+                </section>
               )}
 
             </div>
