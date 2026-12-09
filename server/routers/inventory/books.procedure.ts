@@ -119,6 +119,7 @@ export async function readInventoryBookPages(
   db: Port,
   input: {
     catalogItemId: number;
+    includeLastSupply?: boolean;
     warehouseId?: number;
     afterId?: number;
     limit?: number;
@@ -140,8 +141,16 @@ export async function readInventoryBookPages(
     FROM inventory i WHERE i.linkedItemId=${input.catalogItemId} AND ${warehouseScope(input.warehouseId)}
     AND i.id>${input.afterId || 0} ORDER BY i.id LIMIT ${limit + 1}`
   );
+  const lastSupply = input.includeLastSupply ? (await rows(db,
+    sql`SELECT ri.unitCost,ri.purchaseUnit,r.receivedAt,r.receiptNumber
+    FROM warehouse_receipt_items ri JOIN warehouse_receipts r ON r.id=ri.receiptId
+    LEFT JOIN inventory i ON i.id=ri.inventoryId
+    WHERE COALESCE(ri.catalogItemId,i.linkedItemId)=${input.catalogItemId}
+    AND r.status='confirmed' AND ${warehouseScope(input.warehouseId)}
+    ORDER BY r.receivedAt DESC,r.id DESC,ri.id DESC LIMIT 1`
+  ))[0] ?? null : null;
   const page = records.slice(0, limit);
-  if (!page.length) return { master: master[0], pages: [], nextId: null };
+  if (!page.length) return { master: master[0], pages: [], nextId: null, lastSupply };
   const ids = sql.join(
     page.map(record => sql`${Number(record.id)}`),
     sql`,`
@@ -171,6 +180,7 @@ export async function readInventoryBookPages(
   );
   return {
     master: master[0],
+    lastSupply,
     pages: page.map(record => ({
       ...record,
       id: Number(record.id),
@@ -234,6 +244,7 @@ export function createInventoryBookProcedures(
       .input(
         z.object({
           catalogItemId: z.number().int().positive(),
+          includeLastSupply: z.boolean().optional(),
           warehouseId: z.number().int().positive().optional(),
           afterId: z.number().int().nonnegative().optional(),
           limit: z.number().int().min(1).max(50).optional(),

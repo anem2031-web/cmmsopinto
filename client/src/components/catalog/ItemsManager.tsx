@@ -1039,7 +1039,7 @@ export default function ItemsManager({ createDialog }: { createDialog?: CatalogI
               {viewItem?.id && canReadItemBook && (
                 <section className="border-t pt-3 space-y-2" aria-label={text.itemBookDetails}>
                   <h3 className="font-semibold">{text.itemBookDetails}</h3>
-                  <InventoryBookPages key={viewItem.id} catalogItemId={Number(viewItem.id)} language={language} />
+                  <InventoryBookPages key={viewItem.id} catalogItemId={Number(viewItem.id)} language={language} showLastSupply />
                 </section>
               )}
 

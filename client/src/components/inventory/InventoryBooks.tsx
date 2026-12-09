@@ -13,6 +13,7 @@ import type { InventoryIssueUnitItem } from "./InventoryIssueUnitDialog";
 export type BookLotSelection = { lot: any; page: any; master: any };
 export function InventoryBookPages({
   catalogItemId,
+  showLastSupply = false,
   warehouseId,
   onPick,
   onPrintLot,
@@ -21,6 +22,7 @@ export function InventoryBookPages({
   language = "ar",
 }: {
   catalogItemId: number;
+  showLastSupply?: boolean;
   warehouseId?: number;
   onPick?: (selection: BookLotSelection) => void;
   onPrintLot?: (selection: BookLotSelection) => void;
@@ -33,6 +35,7 @@ export function InventoryBookPages({
   const [historyId, setHistoryId] = useState<number | null>(null);
   const result = trpc.inventory.bookPages.useQuery({
     catalogItemId,
+    ...(showLastSupply ? { includeLastSupply: true } : {}),
     warehouseId,
     afterId,
   });
@@ -40,6 +43,17 @@ export function InventoryBookPages({
   if (result.error) return <p role="alert">{getCatalogError(result.error, language, c.bookLoadFailed)}</p>;
   return (
     <div className="space-y-3 p-3 border rounded-md bg-muted/20">
+      {showLastSupply && (
+        <div className="space-y-1">
+          <label htmlFor={`last-supply-${catalogItemId}`} className="text-sm font-medium">
+            {language === "en" ? "Last supply price (before tax)" : "آخر سعر توريد (قبل الضريبة)"}
+          </label>
+          <Input id={`last-supply-${catalogItemId}`} readOnly value={result.data?.lastSupply?.unitCost == null ? "" : `${Number(result.data.lastSupply.unitCost).toLocaleString(language === "en" ? "en-GB" : "ar-SA", { minimumFractionDigits: 2, maximumFractionDigits: 4 })} ${language === "en" ? "SAR" : "ر.س"} / ${result.data.lastSupply.purchaseUnit || ""}`} />
+          {result.data?.lastSupply && <p className="text-xs text-muted-foreground">
+            {result.data.lastSupply.receiptNumber} · {new Date(result.data.lastSupply.receivedAt).toLocaleDateString(language === "en" ? "en-GB" : "ar-SA", { calendar: "gregory" })}
+          </p>}
+        </div>
+      )}
       {(result.data?.pages || []).map((page: any) => (
         <div
           key={page.id}

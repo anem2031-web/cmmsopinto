@@ -100,6 +100,16 @@ function readPort(data: any[][]) {
   };
 }
 describe("book reads are scoped and page before enrichment", () => {
+  it.each([null, {unitCost: "0.0000", purchaseUnit: "كيس", receiptNumber: "RCV-LAST", receivedAt: "2026-12-09"}])("returns the requested latest confirmed supply independently of book pagination: %j", async lastSupply => {
+    const db = readPort([[{id: 7}], [], lastSupply ? [lastSupply] : []]);
+    const result = await readInventoryBookPages(db, {catalogItemId: 7, includeLastSupply: true, warehouseId: 3, afterId: 999});
+    expect(result.lastSupply).toEqual(lastSupply);
+    expect(result.pages).toEqual([]);
+    const query = db.calls[2];
+    expect(query.sql).toContain("r.status='confirmed'");
+    expect(query.sql).toContain("ORDER BY r.receivedAt DESC,r.id DESC,ri.id DESC LIMIT 1");
+    expect(query.params).toEqual([7, 3]);
+  });
   it.each([1, 36, 50])(
     "uses two reads for %s distinct books, never one read per displayed record",
     async size => {
