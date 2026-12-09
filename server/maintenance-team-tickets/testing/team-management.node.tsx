@@ -200,7 +200,6 @@ test("management roles are enforced before repository access and reflected in ro
     "warehouse",
     "user",
     "it_manager",
-    "construction_procurement_manager",
   ]) {
     const { repo, service } = fixture();
     const actor = { ...manager, role };
@@ -225,11 +224,29 @@ test("management roles are enforced before repository access and reflected in ro
     "admin",
     "maintenance_manager",
     "general_maintenance_manager",
+    "construction_procurement_manager",
   ]) {
     const { service } = fixture();
     assert.equal((await service.list({ ...manager, role })).teams.length, 1);
     assert.equal(canRoleAccessPath(role, "/maintenance-teams"), true);
   }
+});
+test("construction manager can create and edit teams through the authenticated API", async () => {
+  const { repo, service } = fixture();
+  const api = caller(service, "construction_procurement_manager");
+  const created = await api.create({ name: "فريق الإنشاءات", warehouseId: 40, memberIds: [31] });
+  assert.equal(repo.data.teams.find(team => team.id === created.id)?.name, "فريق الإنشاءات");
+  const expected = teamManagementSnapshot(repo.data, created.id);
+  await api.save({
+    teamId: created.id,
+    name: "فريق الإنشاءات المعدل",
+    warehouseId: 40,
+    memberIds: [31, 32],
+    expected,
+  });
+  assert.equal(repo.data.teams.find(team => team.id === created.id)?.name, "فريق الإنشاءات المعدل");
+  assert.deepEqual(repo.data.memberships.filter(m => m.teamId === created.id && m.active).map(m => m.userId).sort(), [31, 32]);
+  assert.deepEqual(repo.auditEntries.map(entry => entry.actor.role), ["construction_procurement_manager", "construction_procurement_manager"]);
 });
 test("inactive manager is denied before any data access", async () => {
   const { repo, service } = fixture();

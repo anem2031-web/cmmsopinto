@@ -21,6 +21,7 @@ import {
   procurementComments,
   type InsertProcurementComment,
   warehouseReceipts,
+  catalogSuppliers,
   warehouseReturns,
   warehouses,
   warehouseReceiptItems,
@@ -969,12 +970,14 @@ export async function getInventoryPurchaseHistory(inventoryId: number) {
       receiptNumber:      warehouseReceipts.receiptNumber,
       invoiceNumber:      warehouseReceipts.invoiceNumber,
       invoiceDate:        warehouseReceipts.invoiceDate,
-      vendorName:         warehouseReceipts.vendorName,
+      // Display the linked supplier's official name; retain the invoice snapshot in storage.
+      vendorName:         sql<string | null>`COALESCE(NULLIF(TRIM(${catalogSuppliers.nameAr}), ''), NULLIF(TRIM(${catalogSuppliers.nameEn}), ''), ${warehouseReceipts.vendorName})`,
       purchaseOrderId:    sql<number | null>`COALESCE(${purchaseOrderItems.purchaseOrderId}, ${warehouseReceipts.purchaseOrderId})`,
       poNumber:           purchaseOrders.poNumber,
     })
     .from(inventoryTransactions)
     .leftJoin(warehouseReceipts, eq(inventoryTransactions.receiptId, warehouseReceipts.id))
+    .leftJoin(catalogSuppliers, eq(warehouseReceipts.catalogSupplierId, catalogSuppliers.id))
     .leftJoin(purchaseOrderItems, eq(inventoryTransactions.purchaseOrderItemId, purchaseOrderItems.id))
     .leftJoin(purchaseOrders, eq(sql`COALESCE(${purchaseOrderItems.purchaseOrderId}, ${warehouseReceipts.purchaseOrderId})`, purchaseOrders.id))
     .where(and(

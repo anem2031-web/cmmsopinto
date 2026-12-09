@@ -195,7 +195,7 @@ const NAV_SECTIONS: NavSection[] = [
       { icon: HardDrive, labelKey: "nav.assets",        path: "/assets",
         roles: ["owner","admin","maintenance_manager","general_maintenance_manager","construction_procurement_manager"] },
       { icon: UserCog, labelKey: "nav.maintenanceTeams", path: "/maintenance-teams",
-        roles: ["owner","admin","maintenance_manager","general_maintenance_manager"] },
+        roles: ["owner","admin","maintenance_manager","general_maintenance_manager","construction_procurement_manager"] },
       { icon: Tag,       labelKey: "nav.purchaseCategories", path: "/center-categories",
         roles: ["owner","admin","maintenance_manager","general_maintenance_manager","construction_procurement_manager"] },
       { icon: Tag,       labelKey: "nav.assetCategories", path: "/asset-categories",

@@ -5,10 +5,10 @@ export const TICKET_TEAM_MANAGEMENT_ROLES = [
   "admin",
   "maintenance_manager",
   "general_maintenance_manager",
+  "construction_procurement_manager",
 ] as const;
 export const TICKET_TEAM_ASSIGNMENT_ROLES = [
   ...TICKET_TEAM_MANAGEMENT_ROLES,
-  "construction_procurement_manager",
 ] as const;
 export function canManageTicketTeams(role?: string | null): boolean {
   return (
