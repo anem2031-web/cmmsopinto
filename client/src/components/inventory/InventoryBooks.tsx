@@ -48,7 +48,7 @@ export function InventoryBookPages({
           <label htmlFor={`last-supply-${catalogItemId}`} className="text-sm font-medium">
             {language === "en" ? "Last supply price (before tax)" : "آخر سعر توريد (قبل الضريبة)"}
           </label>
-          <Input id={`last-supply-${catalogItemId}`} readOnly value={result.data?.lastSupply?.unitCost == null ? "" : `${Number(result.data.lastSupply.unitCost).toLocaleString(language === "en" ? "en-GB" : "ar-SA", { minimumFractionDigits: 2, maximumFractionDigits: 4 })} ${language === "en" ? "SAR" : "ر.س"} / ${result.data.lastSupply.purchaseUnit || ""}`} />
+          <Input id={`last-supply-${catalogItemId}`} readOnly value={result.data?.lastSupply?.unitCost == null ? "" : `${Number(result.data.lastSupply.unitCost).toLocaleString(language === "en" ? "en-GB" : "ar-SA", { minimumFractionDigits: 2, maximumFractionDigits: 4 })} ${language === "en" ? "SAR" : "ر.س"} / ${result.data.lastSupply.unit || ""}`} />
           {result.data?.lastSupply && <p className="text-xs text-muted-foreground">
             {result.data.lastSupply.receiptNumber} · {new Date(result.data.lastSupply.receivedAt).toLocaleDateString(language === "en" ? "en-GB" : "ar-SA", { calendar: "gregory" })}
           </p>}

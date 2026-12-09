@@ -142,12 +142,15 @@ export async function readInventoryBookPages(
     AND i.id>${input.afterId || 0} ORDER BY i.id LIMIT ${limit + 1}`
   );
   const lastSupply = input.includeLastSupply ? (await rows(db,
-    sql`SELECT ri.unitCost,ri.purchaseUnit,r.receivedAt,r.receiptNumber
+    sql`SELECT CASE WHEN l.id IS NOT NULL THEN l.issueUnitCost ELSE ri.unitCost END AS unitCost,
+    CASE WHEN l.id IS NOT NULL THEN l.issueUnit ELSE ri.purchaseUnit END AS unit,
+    r.receivedAt,r.receiptNumber
     FROM warehouse_receipt_items ri JOIN warehouse_receipts r ON r.id=ri.receiptId
+    LEFT JOIN inventory_lots l ON l.receiptItemId=ri.id AND l.receiptId=r.id AND l.sourceType='receipt'
     LEFT JOIN inventory i ON i.id=ri.inventoryId
     WHERE COALESCE(ri.catalogItemId,i.linkedItemId)=${input.catalogItemId}
     AND r.status='confirmed' AND ${warehouseScope(input.warehouseId)}
-    ORDER BY r.receivedAt DESC,r.id DESC,ri.id DESC LIMIT 1`
+    ORDER BY r.receivedAt DESC,r.id DESC,ri.id DESC,l.id DESC LIMIT 1`
   ))[0] ?? null : null;
   const page = records.slice(0, limit);
   if (!page.length) return { master: master[0], pages: [], nextId: null, lastSupply };
