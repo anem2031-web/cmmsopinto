@@ -41,6 +41,10 @@ function fixture() {
     CREATE TABLE catalog_units(id INTEGER PRIMARY KEY, nameAr TEXT, nameEn TEXT, isActive INTEGER);
     CREATE TABLE catalog_item_specs(id INTEGER PRIMARY KEY, itemId INTEGER, specKeyAr TEXT, specKeyEn TEXT, specKeyUr TEXT, specValue TEXT, specUnit TEXT, sortOrder INTEGER);
     CREATE TABLE attachments(id INTEGER PRIMARY KEY, entityId INTEGER, entityType TEXT, fileKey TEXT, mimeType TEXT, fileName TEXT);
+    CREATE TABLE inventory(id INTEGER PRIMARY KEY,linkedItemId INTEGER);
+    CREATE TABLE warehouse_receipts(id INTEGER PRIMARY KEY,status TEXT,receivedAt TEXT,receiptNumber TEXT);
+    CREATE TABLE warehouse_receipt_items(id INTEGER PRIMARY KEY,receiptId INTEGER,inventoryId INTEGER,catalogItemId INTEGER,unitCost TEXT,purchaseUnit TEXT);
+    CREATE TABLE inventory_lots(id INTEGER PRIMARY KEY,receiptId INTEGER,receiptItemId INTEGER,sourceType TEXT,issueUnitCost TEXT,issueUnit TEXT);
     INSERT INTO catalog_items VALUES
       (1, '0001-A', 'أنبوب', 'Pipe', 'پائپ', 'متر', 1, 4),
       (2, '0002-B', 'صندوق', 'Box', NULL, 'كرتون', 1, 1),
@@ -126,6 +130,20 @@ const selected = (ids: (string | number)[]) =>
   "?ids=" + encodeURIComponent(JSON.stringify(ids));
 
 describe("CMMS catalog integration", () => {
+  it("returns only latest confirmed receipt cost in issue and purchase units when requested", async () => {
+    await withServer(async (request, data) => {
+      data.sqlite.exec(`INSERT INTO inventory VALUES(10,1);
+        INSERT INTO warehouse_receipts VALUES(1,'confirmed','2026-01-01','OLD'),(2,'confirmed','2026-12-09','LATEST'),(3,'draft','2026-12-10','DRAFT');
+        INSERT INTO warehouse_receipt_items VALUES(1,1,10,1,'100','كرتون'),(2,2,10,1,'320','كرتون'),(3,3,10,1,'999','كرتون');
+        INSERT INTO inventory_lots VALUES(1,2,2,'receipt','12.8000','كيس');`);
+      const response=await request(pscm+selected(['1','2'])+'&includePrices=1',authenticated);
+      expect(response.status).toBe(200);
+      const payload=await response.json();
+      expect(payload.items[0].lastSupply).toMatchObject({unitCost:'12.8000',unit:'كيس',purchaseUnitCost:'320',purchaseUnit:'كرتون',receiptNumber:'LATEST'});
+      expect(payload.items[1].lastSupply).toBeNull();
+      expect(data.queries.filter(q=>q.sql.includes('ROW_NUMBER()')).length).toBe(1);
+    });
+  });
   it("authenticates both lists and image reads before touching catalog data or storage", async () => {
     await withServer(async (request, fixture, images) => {
       for (const path of [

@@ -35,6 +35,7 @@ const integerString = (max: number) =>
     .pipe(z.number().int().max(max));
 const itemId = integerString(2147483647);
 const requestSchema = z.object({
+  includePrices: z.literal("1").optional(),
   view: z.literal("tree").optional(),
   q: z.string().trim().max(150).optional(),
   page: integerString(2147483647).optional(),
@@ -53,7 +54,8 @@ const imageParamsSchema = z.object({ itemId, attachmentId: itemId });
 function parseCatalogQuery(values: unknown) {
   const parsed = requestSchema.safeParse(values);
   if (!parsed.success) return null;
-  const { view, q, page, pageSize, locale, ids: rawIds, nodeId } = parsed.data;
+  const { view, q, page, pageSize, locale, ids: rawIds, nodeId, includePrices } = parsed.data;
+  if (includePrices && (view === "tree" || rawIds === undefined)) return null;
   if (view === "tree") {
     if ([q, page, pageSize, rawIds, nodeId].some(value => value !== undefined))
       return null;
@@ -66,6 +68,7 @@ function parseCatalogQuery(values: unknown) {
     pageSize: pageSize ?? 20,
     locale,
     nodeId,
+    includePrices: includePrices === "1",
   };
   if (rawIds === undefined) return query;
   if (query.q || nodeId !== undefined) return null;

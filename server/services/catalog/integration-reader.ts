@@ -9,6 +9,7 @@ import {
 
 type Locale = "ar" | "en" | "ur";
 export type CatalogIntegrationQuery = {
+  includePrices?: boolean;
   q: string;
   page: number;
   pageSize: number;
@@ -353,6 +354,23 @@ export async function readCatalogIntegration(
     }
   }
   const images = new Map(imageRows.map(row => [row.itemId, row.attachmentId]));
+  // One bounded read for selected catalog identities; never fetch history per item.
+  const supplyRows = input.includePrices && input.ids ? await rows<{
+    itemId: number; unitCost: string; unit: string; purchaseUnitCost: string;
+    purchaseUnit: string; receiptNumber: string;
+  }>(db, sql`SELECT itemId,unitCost,unit,purchaseUnitCost,purchaseUnit,receiptNumber FROM (
+    SELECT COALESCE(ri.catalogItemId,i.linkedItemId) AS itemId,
+    CASE WHEN l.id IS NOT NULL THEN l.issueUnitCost ELSE ri.unitCost END AS unitCost,
+    CASE WHEN l.id IS NOT NULL THEN l.issueUnit ELSE ri.purchaseUnit END AS unit,
+    ri.unitCost AS purchaseUnitCost,ri.purchaseUnit,r.receiptNumber,
+    ROW_NUMBER() OVER (PARTITION BY COALESCE(ri.catalogItemId,i.linkedItemId)
+      ORDER BY r.receivedAt DESC,r.id DESC,ri.id DESC,l.id DESC) AS rn
+    FROM warehouse_receipt_items ri JOIN warehouse_receipts r ON r.id=ri.receiptId
+    LEFT JOIN inventory i ON i.id=ri.inventoryId
+    LEFT JOIN inventory_lots l ON l.receiptItemId=ri.id AND l.receiptId=r.id AND l.sourceType='receipt'
+    WHERE r.status='confirmed' AND COALESCE(ri.catalogItemId,i.linkedItemId) IN (${itemIds})
+  ) latest WHERE rn=1`) : [];
+  const supplies = new Map(supplyRows.map(row => [Number(row.itemId), row]));
   const specifications = new Map<number, string>();
   for (const spec of specs) {
     const key = localized(
@@ -378,6 +396,7 @@ export async function readCatalogIntegration(
     const attachmentId = images.get(item.id);
     return {
       id: String(item.id),
+      ...(input.includePrices ? { lastSupply: supplies.get(item.id) ?? null } : {}),
       code: item.code?.trim() || null,
       name: localized(item.nameAr, item.nameEn, item.nameUr, input.locale),
       unit: formatUnit(item.unit, units),
