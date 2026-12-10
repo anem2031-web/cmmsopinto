@@ -29,6 +29,7 @@ const referenceQuery = z.discriminatedUnion("type", [
     locale,
   }),
   z.strictObject({ type: z.literal("purchaseOptions"), locale }),
+  z.strictObject({ type: z.literal("workTeams"), locale }),
 ]);
 
 const tokenHash = (token: string) =>

@@ -5,7 +5,7 @@ import { readScopeChunks } from "../../_core/authz/read-batch";
 
 type Locale = keyof typeof purchaseReviewRoleLabels;
 export type ReferenceQuery = { locale: Locale } & (
-  | { type: "sites" | "purchaseOptions" }
+  | { type: "sites" | "purchaseOptions" | "workTeams" }
   | { type: "sections"; siteId: number }
   | { type: "assets"; siteId: number; sectionId: number }
   | {
@@ -190,6 +190,42 @@ export async function readPscmReferences(
 ) {
   const { locale } = query;
   switch (query.type) {
+    case "workTeams": {
+      const teams = await selectRows<{ id: number; name: string }>(
+        db,
+        sql`
+        SELECT id, name FROM maintenance_teams WHERE isActive = 1 ORDER BY name, id LIMIT 1001
+      `
+      );
+      if (teams.length > 1000) throw new Error("Team list exceeds capacity");
+      const members = await readScopeChunks(
+        teams.map(team => team.id),
+        ids =>
+          selectRows<{ teamId: number; id: number; name: string }>(
+            db,
+            sql`
+          SELECT m.teamId, u.id, u.name FROM maintenance_team_members m
+          JOIN users u ON u.id = m.userId AND u.isActive = 1
+          WHERE m.isActive = 1 AND m.teamId IN (${sql.join(
+            ids.map(id => sql`${id}`),
+            sql`, `
+          )})
+            AND u.role IN ('technician', 'it_manager', 'it_member')
+          ORDER BY m.teamId, u.name, u.id
+        `
+          )
+      );
+      const byTeam = new Map<number, { id: number; name: string }[]>();
+      for (const member of members) {
+        const list = byTeam.get(member.teamId) ?? [];
+        list.push({ id: member.id, name: member.name });
+        byTeam.set(member.teamId, list);
+      }
+      return teams.map(team => ({
+        ...team,
+        members: byTeam.get(team.id) ?? [],
+      }));
+    }
     case "sites":
       return readOptions(
         db,

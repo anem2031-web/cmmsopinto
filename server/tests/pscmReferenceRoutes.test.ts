@@ -34,6 +34,12 @@ function fixture() {
       id INTEGER PRIMARY KEY, entityType TEXT, entityId INT, fieldName TEXT,
       languageCode TEXT, translationStatus TEXT, translatedText TEXT
     );
+    CREATE TABLE maintenance_teams (id INTEGER PRIMARY KEY, name TEXT, isActive INT);
+    CREATE TABLE maintenance_team_members (teamId INT, userId INT, isActive INT);
+    CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, role TEXT, isActive INT);
+    INSERT INTO maintenance_teams VALUES (1, 'سباكة', 1), (2, 'كهرباء', 1), (3, 'معطل', 0);
+    INSERT INTO users VALUES (11, 'عامل أول', 'technician', 1), (12, 'عامل معطل', 'technician', 0), (13, 'مدير', 'admin', 1), (14, 'عامل ثان', 'technician', 1);
+    INSERT INTO maintenance_team_members VALUES (1, 11, 1), (1, 12, 1), (1, 13, 1), (1, 14, 0), (2, 14, 1), (3, 11, 1);
     INSERT INTO sites VALUES
       (1, 'موقع أول', 'Old English name', NULL, 1),
       (2, 'موقع ثان', 'Second site', NULL, 1),
@@ -130,6 +136,29 @@ async function withServer(
 }
 
 describe("PSCM reference HTTP API", () => {
+  it("exports active teams and their active workers only, with bounded batch reads", async () => {
+    await withServer(async (read, data) => {
+      const response = await read("?type=workTeams&locale=ar");
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual([
+        { id: 1, name: "سباكة", members: [{ id: 11, name: "عامل أول" }] },
+        { id: 2, name: "كهرباء", members: [{ id: 14, name: "عامل ثان" }] },
+      ]);
+      expect(data.queries).toHaveLength(2);
+      data.queries.length = 0;
+      data.sqlite.exec(
+        "WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM n WHERE value < 501) INSERT INTO maintenance_teams SELECT 100 + value, 'Extra ' || value, 1 FROM n"
+      );
+      expect((await read("?type=workTeams")).status).toBe(200);
+      expect(data.queries).toHaveLength(3);
+      const before = data.queries.length;
+      expect((await read("?type=workTeams", { headers: {} })).status).toBe(401);
+      expect(data.queries).toHaveLength(before);
+      expect((await read("?type=workTeams", { method: "POST" })).status).toBe(
+        405
+      );
+    });
+  });
   it("authenticates a dedicated token before opening the database", async () => {
     await withServer(async (read, _, open) => {
       for (const authorization of [
