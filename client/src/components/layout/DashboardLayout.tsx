@@ -1,4 +1,5 @@
 import { isDelegateRole } from "@shared/roles";
+import { canManagePscmDraftPricing, PSCM_PRICING_PATH } from "@shared/pscm-draft-pricing";
 import { YOUR_WORK_PATH } from "@shared/your-work";
 import { canAccessSystemUsage, SYSTEM_USAGE_PATH } from "@shared/system-usage";
 import { canReadAchievementTickets, isAchievementPage } from "@shared/restricted-module-policy";
@@ -46,7 +47,7 @@ import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { PasswordStrengthIndicator, isPasswordValid } from "@/components/auth/PasswordStrengthIndicator";
 import { KeyRound, Eye, EyeOff } from "lucide-react";
-import { useLocation } from "wouter";
+import { Link, useLocation } from "wouter";
 import { DashboardLayoutSkeleton } from '@/components/layout/DashboardLayoutSkeleton';
 import { trpc } from "@/lib/trpc";
 import { useTranslation } from "@/contexts/LanguageContext";
@@ -599,6 +600,8 @@ function DashboardLayoutContent({ children, setSidebarWidth }: { children: React
   const approvedDocumentsAccess = canReadApprovedPricingDocuments(user);
   const canAccessCurrentPath = !authLoading && (location.split(/[?#]/, 1)[0] === SYSTEM_USAGE_PATH
     ? systemUsageAccess
+    : location.split(/[?#]/, 1)[0] === PSCM_PRICING_PATH
+    ? canManagePscmDraftPricing(authenticatedUser)
     : location.split(/[?#]/, 1)[0] === RETURNS_CENTER_PATH
     ? returnsCenterAccess
     : location.split(/[?#]/, 1)[0] === YOUR_WORK_PATH
@@ -1053,7 +1056,12 @@ function DashboardLayoutContent({ children, setSidebarWidth }: { children: React
             </div>
           </div>
         )}
-        <main className="flex-1 p-4 md:p-6"><ObserverReadOnlyBoundary active={!!isReadOnly}>{canAccessCurrentPath ? children : null}</ObserverReadOnlyBoundary></main>
+        <main className="flex-1 p-4 md:p-6">
+          {canAccessCurrentPath && canManagePscmDraftPricing(authenticatedUser) && ["/purchase-orders", PSCM_PRICING_PATH].includes(location.split(/[?#]/, 1)[0]) && <nav role="tablist" aria-label={t.nav.purchaseOrders} className="flex flex-wrap gap-2 mb-4 border-b pb-3">
+            {[{ path: "/purchase-orders", label: t.nav.purchaseOrders }, { path: PSCM_PRICING_PATH, label: t.nav.pscmDraftPricing }].map(tab => <Link key={tab.path} href={tab.path} role="tab" aria-selected={location.split(/[?#]/, 1)[0] === tab.path} className={`rounded-md border px-4 py-2 text-sm ${location.split(/[?#]/, 1)[0] === tab.path ? "bg-primary text-primary-foreground" : "bg-background"}`}>{tab.label}</Link>)}
+          </nav>}
+          <ObserverReadOnlyBoundary active={!!isReadOnly}>{canAccessCurrentPath ? children : null}</ObserverReadOnlyBoundary>
+        </main>
       </SidebarInset>
 
       {/* ── iOS Install Guide ── */}

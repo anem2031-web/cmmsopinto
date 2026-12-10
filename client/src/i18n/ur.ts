@@ -58,6 +58,7 @@ const ur: TranslationKeys = {
     notifications: "اطلاعات",
     translationMonitor: "ترجمہ مانیٹر",
     delegatePricingBundles: "قیمتوں کے پیکجز",
+    pscmDraftPricing: "قیمت درکار — PSCM",
     delegateWarehouseReturns: "گودام کی واپسی",
     purchaseCycle: "خریداری سائیکل",
     externalMaintenance: "بیرونی مینٹیننس",

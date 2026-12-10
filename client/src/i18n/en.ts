@@ -58,6 +58,7 @@ const en: TranslationKeys = {
     notifications: "Notifications",
     translationMonitor: "Translation Monitor",
     delegatePricingBundles: "Pricing Bundles",
+    pscmDraftPricing: "Pricing required — PSCM",
     delegateWarehouseReturns: "Warehouse Returns",
     purchaseCycle: "Purchase Cycle",
     externalMaintenance: "External Maintenance",

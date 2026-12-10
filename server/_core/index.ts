@@ -26,6 +26,7 @@ import { assertMediaAccess } from "./authz/media-access";
 import { requireCatalogIntegrationToken } from "./db/catalog-integration-tokens";
 import { registerCatalogIntegrationRoutes } from "../services/catalog/catalogIntegrationRoutes";
 import { registerPscmReferenceRoutes } from "../services/pscm/reference-routes";
+import { registerPscmDraftPricing } from "../services/pscm/draft-pricing-routes";
 import { registerPscmPurchaseRequestRoutes } from "../services/pscm/purchase-request-routes";
 import { authorizePurchaseDocument } from "./authz/purchase-document";
 import sharp from "sharp";
@@ -386,6 +387,7 @@ async function startServer() {
     requesterId: env.PSCM_PURCHASE_REQUESTER_ID,
     instanceId: env.PSCM_PURCHASE_SOURCE_ID,
   });
+  registerPscmDraftPricing(app, { token: env.PSCM_PURCHASE_WRITE_TOKEN, instanceId: env.PSCM_PURCHASE_SOURCE_ID });
 
   // ============================================================
   // H-03 FIX: تقليل Body Parser limit إلى 1MB لمنع هجمات DoS

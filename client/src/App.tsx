@@ -25,6 +25,7 @@ import SystemUsage from "@/pages/system-usage/SystemUsage";
 import DailySessionBoundary from "@/components/system/DailySessionBoundary";
 import SystemUsageTracker from "@/components/system/SystemUsageTracker";
 import PurchaseOrderDetail from "@/pages/purchase/PurchaseOrderDetail";
+import PscmDraftPricing from "@/pages/purchase/PscmDraftPricing";
 import PurchaseBatchDetail from "@/pages/purchase/PurchaseBatchDetail";
 import CreatePurchaseOrder from "@/pages/purchase/CreatePurchaseOrder";
 import Inventory from "@/pages/inventory/Inventory";
@@ -109,6 +110,7 @@ function Router() {
             <Route path="/maintenance-team-tickets" component={AssignedMaintenanceTickets} />
             <Route path="/tickets" component={Tickets} />
             <Route path="/delegate-pricing-bundles" component={DelegatePricingBundles} />
+            <Route path="/pscm-draft-pricing" component={PscmDraftPricing} />
             <Route path="/operational-issues" component={OperationalIssues} />
             <Route path="/improvement-ideas" component={ImprovementIdeas} />
             <Route path="/tickets/new" component={CreateTicket} />

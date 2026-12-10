@@ -4,6 +4,7 @@ import {
   UNAUTHED_ERR_MSG,
 } from "@shared/const";
 import { initTRPC, TRPCError } from "@trpc/server";
+import { pscmDraftPricingRpcAllowed } from "../../shared/pscm-draft-pricing";
 import superjson from "superjson";
 import type { TrpcContext } from "./context";
 import { assertObserverRpc } from "./authz/observer-guard";
@@ -31,6 +32,7 @@ const t = initTRPC.context<TrpcContext>().create({
 export const router = t.router;
 const roleScopeGuard = t.middleware(async opts => {
   const user = opts.ctx.authenticatedUser ?? opts.ctx.user;
+  if (!pscmDraftPricingRpcAllowed(user, opts.type, opts.path)) throw new TRPCError({ code: "FORBIDDEN" });
   if (!yourWorkRpcAllowed(user, opts.type, opts.path)) throw new TRPCError({ code: "FORBIDDEN", message: "صفحة أعمالك غير متاحة لهذا الحساب" });
   if (!delegateDocumentCenterRpcAllowed(user?.role, opts.path)) throw new TRPCError({ code: "FORBIDDEN", message: "مركز المستندات غير متاح لهذا الدور" });
   if (!supplyWaitRpcAllowed(user, opts.type, opts.path)) throw new TRPCError({ code: "FORBIDDEN", message: "غير مصرح بإجراء توضيح انتظار التوريد" });

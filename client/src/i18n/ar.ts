@@ -59,6 +59,7 @@ const ar = {
     notifications: "الإشعارات",
     translationMonitor: "مراقبة الترجمات",
     delegatePricingBundles: "حزم التسعير",
+    pscmDraftPricing: "مطلوب تسعير — PSCM",
     delegateWarehouseReturns: "مرتجعات المستودع",
     purchaseCycle: "دورة الشراء",
     externalMaintenance: "صيانة خارجية",

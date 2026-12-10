@@ -1,5 +1,6 @@
 import { delegatePricingBundlesRouter, approvedPricingDocumentsRouter } from "./delegate-pricing-bundles";
 import { router } from "./_shared/procedures";
+import { pscmDraftPricingRouter } from "./pscm-draft-pricing";
 import { yourWorkRouter } from "./your-work.router";
 import { systemUsageRouter } from "./system-usage.router";
 import { achievementRouter } from "./achievement.router";
@@ -106,6 +107,7 @@ export const appRouter = router({
   tickets: ticketsMergedRouter,
   operationalIssues: operationalIssuesRouter,
   delegatePricingBundles: delegatePricingBundlesRouter,
+  pscmDraftPricing: pscmDraftPricingRouter,
   approvedPricingDocuments: approvedPricingDocumentsRouter,
   purchaseSpecifications: createPurchaseSpecificationsRouter({ database: getDb, readGuard: createPurchaseOrderReadGuard }),
   pscmFulfillment: pscmFulfillmentRouter,

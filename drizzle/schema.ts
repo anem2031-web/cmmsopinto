@@ -1,5 +1,6 @@
 import { mysqlTable, mysqlSchema, AnyMySqlColumn, bigint, int, varchar, char, timestamp, datetime, decimal, text, mysqlEnum, index, uniqueIndex, json, foreignKey, date, smallint, tinyint } from "drizzle-orm/mysql-core"
 import { sql } from "drizzle-orm"
+export { pscmDraftPricing } from "./pscm-draft-pricing";
 
 export const assetCategories = mysqlTable("asset_categories", {
 	id: int().autoincrement().notNull(),
