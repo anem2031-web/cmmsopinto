@@ -41,6 +41,17 @@ export const pricingPayload = z.object({
 });
 export const pricingReply = z.object({
   revision: z.number().int().positive(),
+  // Older servers omit arrivals. A null timestamp acknowledges a pre-tracking line.
+  arrivals: z
+    .array(
+      z.object({
+        key: z.string().regex(/^[a-f0-9]{64}$/),
+        receivedAt: z.string().datetime().nullable(),
+      })
+    )
+    .max(20)
+    .refine(items => new Set(items.map(item => item.key)).size === items.length)
+    .optional(),
   items: z
     .array(
       z.object({
@@ -61,6 +72,8 @@ export type PricingReply = z.infer<typeof pricingReply>;
 export type PricedLine = PricingLine & {
   unitCost: number | null;
   priceSource: "last_supply" | "cmms_quote" | null;
+  sentAt?: string;
+  cmmsReceivedAt?: string | null;
   pricedBy?: string;
   pricedAt?: string;
 };

@@ -17,21 +17,33 @@ export function assertPricingManager(actor: Actor) {
 }
 export function mergePricingRequest(
   old: typeof table.$inferSelect | undefined,
-  payload: PricingPayload
+  payload: PricingPayload,
+  now = new Date()
 ) {
   if (old && payload.revision < old.revision)
     throw new TRPCError({ code: "CONFLICT" });
-  if (
-    old &&
-    payload.revision === old.revision &&
-    !isDeepStrictEqual(old.payload, payload)
-  )
-    throw new TRPCError({ code: "CONFLICT" });
+  // Arrival metadata is CMMS-owned, never part of the incoming revision.
+  if (old && payload.revision === old.revision) {
+    const { arrivals: _arrivals, ...original } = old.payload;
+    if (!isDeepStrictEqual(original, payload))
+      throw new TRPCError({ code: "CONFLICT" });
+  }
+  const previous = new Map(
+    old?.payload.arrivals?.map(entry => [entry.key, entry.receivedAt])
+  );
+  const priorKeys = new Set(old?.payload.items.map(item => item.key));
+  const arrivals = payload.items.map(({ key }) => ({
+    key,
+    // Never use the most recent poll as the start time for a legacy item.
+    receivedAt: priorKeys.has(key)
+      ? (previous.get(key) ?? null)
+      : now.toISOString(),
+  }));
   const quotes = (old?.quotes ?? []).filter(quote =>
     payload.items.some(item => item.key === quote.key)
   );
   return {
-    payload,
+    payload: { ...payload, arrivals },
     quotes,
     revision: payload.revision,
     pendingCount: payload.cancelled
@@ -39,7 +51,7 @@ export function mergePricingRequest(
       : payload.items.filter(
           item => !quotes.some(quote => quote.key === item.key)
         ).length,
-    updatedAt: new Date(),
+    updatedAt: now,
   };
 }
 export async function receiveDraftPricing(payload: PricingPayload) {
@@ -69,7 +81,11 @@ export async function receiveDraftPricing(payload: PricingPayload) {
       throw new TRPCError({ code: "CONFLICT" });
     const next = mergePricingRequest(old, payload);
     await tx.update(table).set(next).where(eq(table.id, old.id));
-    return { revision: payload.revision, items: next.quotes };
+    return {
+      revision: payload.revision,
+      arrivals: next.payload.arrivals,
+      items: next.quotes,
+    };
   });
 }
 export async function listDraftPricing(actor: Actor, beforeId?: number) {
@@ -159,15 +175,21 @@ export async function priceDraftItem(
         updatedAt: new Date(),
       })
       .where(eq(table.id, row.id));
-    await tx
-      .insert(auditLogs)
-      .values({
-        userId: actor.id,
-        action: "pscm.draft.priced",
-        entityType: "pscm_draft_pricing",
-        entityId: row.id,
-        newValues: { number: row.number, revision: row.revision, item: row.payload.items.find(item => item.key === input.key), ...quote },
-      });
+    await tx.insert(auditLogs).values({
+      userId: actor.id,
+      action: "pscm.draft.priced",
+      entityType: "pscm_draft_pricing",
+      entityId: row.id,
+      newValues: {
+        number: row.number,
+        revision: row.revision,
+        item: row.payload.items.find(item => item.key === input.key),
+        receivedAt:
+          row.payload.arrivals?.find(entry => entry.key === input.key)
+            ?.receivedAt ?? null,
+        ...quote,
+      },
+    });
     return { saved: true };
   });
 }

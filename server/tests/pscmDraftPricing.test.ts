@@ -1,6 +1,7 @@
 import { describe, expect, it, beforeEach, vi } from "vitest";
 import {
   mergePricingRequest,
+  receiveDraftPricing,
   priceDraftItem,
   listDraftPricing,
 } from "../services/pscm/draft-pricing";
@@ -56,7 +57,10 @@ function fixture() {
           reads(table);
           const params = new MySqlDialect().sqlToQuery(where).params;
           const result =
-            table === pscmDraftPricing && params[0] === record.id
+            table === pscmDraftPricing &&
+            (params[0] === record.id ||
+              (params[0] === payload.instanceId &&
+                params[1] === payload.requisitionId))
               ? [record]
               : [];
           return {
@@ -85,7 +89,12 @@ function fixture() {
         },
       }),
     }),
-    insert: () => ({ values: audit }),
+    insert: (table: unknown) => ({
+      values:
+        table === pscmDraftPricing
+          ? () => ({ onDuplicateKeyUpdate: async () => undefined })
+          : audit,
+    }),
     transaction: async (run: (tx: unknown) => unknown) => run(db),
   };
   f.db.mockResolvedValue(db);
@@ -93,6 +102,65 @@ function fixture() {
 }
 beforeEach(() => vi.clearAllMocks());
 describe("PSCM draft pricing", () => {
+  it("keeps the first server receipt across polls and edits and times new lines independently", () => {
+    const first = new Date("2026-12-12T07:00:00Z");
+    const later = new Date("2026-12-12T07:20:00Z");
+    const { record } = fixture();
+    Object.assign(record, mergePricingRequest(undefined, payload, first));
+    const retry = mergePricingRequest(record, payload, later);
+    expect(retry.payload.arrivals).toEqual([
+      { key: line.key, receivedAt: first.toISOString() },
+    ]);
+    const second = { ...line, key: "b".repeat(64), sequence: 2 };
+    const edit = mergePricingRequest(
+      record,
+      { ...payload, revision: 2, items: [line, second] },
+      later
+    );
+    expect(edit.payload.arrivals).toEqual([
+      { key: line.key, receivedAt: first.toISOString() },
+      { key: second.key, receivedAt: later.toISOString() },
+    ]);
+    const legacy = mergePricingRequest({ ...record, payload }, payload, later);
+    expect(legacy.payload.arrivals[0].receivedAt).toBeNull();
+    expect(
+      mergePricingRequest({ ...record, ...legacy }, payload, later).payload
+        .arrivals[0].receivedAt
+    ).toBeNull();
+  });
+  it("returns the original receipt before and after pricing and audits both CMMS times", async () => {
+    const { record, audit } = fixture();
+    const arrivals = record.payload.arrivals;
+    expect(await receiveDraftPricing(payload)).toEqual({
+      revision: 1,
+      items: [],
+      arrivals,
+    });
+    await priceDraftItem(actor, {
+      id: 1,
+      revision: 1,
+      key: line.key,
+      unitCost: 0,
+    });
+    const poll = await receiveDraftPricing(payload);
+    expect(poll.arrivals).toEqual(arrivals);
+    expect(poll.items[0]).toMatchObject({ unitCost: 0, pricedBy: actor.name });
+    expect(audit.mock.calls[0][0].newValues).toMatchObject({
+      receivedAt: arrivals[0].receivedAt,
+      pricedAt: poll.items[0].pricedAt,
+      pricedBy: actor.name,
+    });
+    expect(
+      (
+        await receiveDraftPricing({
+          ...payload,
+          revision: 2,
+          cancelled: true,
+          items: [],
+        })
+      ).arrivals
+    ).toEqual([]);
+  });
   it("allows the delegate manager and denies ordinary delegates and unrelated roles, inactive users and unknown RPCs", () => {
     expect(canManagePscmDraftPricing(actor)).toBe(true);
     for (const role of [
@@ -171,7 +239,7 @@ describe("PSCM draft pricing", () => {
   });
   it("does not price a cancelled draft or access storage for unauthorized callers", async () => {
     const { record, update } = fixture();
-    record.payload = { ...payload, cancelled: true };
+    record.payload = { ...record.payload, cancelled: true };
     await expect(
       priceDraftItem(actor, { id: 1, key: line.key, revision: 1, unitCost: 10 })
     ).rejects.toMatchObject({ code: "CONFLICT" });

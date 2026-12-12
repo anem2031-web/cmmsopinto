@@ -19,7 +19,13 @@ export const pscmDraftPricing = mysqlTable(
     requisitionId: int("requisition_id").notNull(),
     number: varchar("number", { length: 50 }).notNull(),
     revision: int("revision").notNull(),
-    payload: json("payload").$type<PricingPayload>().notNull(),
+    payload: json("payload")
+      .$type<
+        PricingPayload & {
+          arrivals?: PricingReply["arrivals"];
+        }
+      >()
+      .notNull(),
     quotes: json("quotes").$type<PricingReply["items"]>().notNull(),
     pendingCount: int("pending_count").notNull(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
