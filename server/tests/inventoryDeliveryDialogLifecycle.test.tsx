@@ -295,7 +295,7 @@ it("requires a fresh, unblocked preview before one explicit approval", async () 
   const stockPreview = {
     before: { quantity: 10, unit: "حبة" },
     after: { quantity: 5, unit: "صندوق" },
-    requests: [{ kind: "purchase", reference: "PR-13", beforeQuantity: 8, afterQuantity: 4 }],
+    requests: [{ kind: "purchase", reference: "PR-13", beforeQuantity: 8, afterQuantity: 4, fromUnit: "حبة", toUnit: "صندوق" }],
     blockers: [],
     confirmationToken: "stock-and-links-revision",
   };
@@ -334,6 +334,48 @@ it("requires a fresh, unblocked preview before one explicit approval", async () 
   state.issueUnitApprovedAt = "2026-11-11 10:00:00";
   render();
   expect(issueUnitAction()).toBeUndefined();
+});
+
+it("shows all linked stock, blocks unsafe previews and submits only the server-bound confirmation", async () => {
+  state.issueUnitApprovedAt = null;
+  const shared = {
+    before: { quantity: 10, unit: "حبة" }, after: { quantity: 10, unit: "صندوق" },
+    linkedStock: [
+      { id: 5, warehouse: "الرئيسي", quantity: 10, unit: "حبة" },
+      { id: 7, warehouse: "مخزن الفريق", quantity: 4, unit: "حبة" },
+    ], preservedReturns: [{ returnNumber: "RTN-55", quantity: 1, unit: "حبة", lotId: 55, inventoryId: 5 }],
+    requests: [{ kind: "purchase", reference: "PR-92", beforeQuantity: 3, afterQuantity: 3,
+      fromUnit: "حبة", toUnit: "حبة", preservePurchaseUnit: true }], blockers: [], confirmationToken: "group-revision",
+  };
+  state.previewConversion.mockResolvedValueOnce({ ...shared, blockers: ["يوجد جرد"] }).mockResolvedValue(shared);
+  render();
+  issueUnitAction().onClick({ stopPropagation() {} });
+  render();
+  state.selects.find(select => select.children[0]?.props.id === "inventory-issue-unit").onValueChange("صندوق");
+  state.inputs.find(input => input.id === "inventory-issue-factor").onChange({ target: { value: "1" } });
+  render();
+  const confirmGroup = () => buttonWithText("تأكيد اعتماد الوحدة لجميع السجلات");
+  await buttonWithText("معاينة التحويل").onClick();
+  expect(render()).toContain("يوجد جرد");
+  expect(confirmGroup().disabled).toBe(true);
+  await buttonWithText("معاينة التحويل").onClick();
+  const html = render();
+  expect(html).toContain("مخزن الفريق");
+  expect(html).toContain("سجل 5");
+  expect(html).toContain("سجل 7");
+  expect(html).toContain("RTN-55");
+  expect(html).toContain("مرتجعات المورد بوحداتها الأصلية");
+  expect(html).toContain("PR-92");
+  expect(html).toContain("بوحدة الشراء الأصلية");
+  expect(html).toContain("تبقى مستندات الشراء والتسعير والاعتماد كما صدرت");
+  expect(html).toContain("لن تتغير الكميات أو التكاليف");
+  expect(confirmGroup().disabled).toBe(false);
+  expect(state.approveConversion).not.toHaveBeenCalled();
+  await confirmGroup().onClick();
+  expect(state.approveConversion).toHaveBeenCalledTimes(1);
+  expect(state.approveConversion).toHaveBeenCalledWith({
+    inventoryId: 5, issueUnit: "صندوق", factor: 1, confirmationToken: "group-revision", confirmShared: true,
+  });
 });
 
 it("requires separate confirmation before matching the linked catalog unit", async () => {

@@ -136,6 +136,7 @@ export function InventoryIssueUnitDialog({
         await approve.mutateAsync({
           ...preview.input,
           confirmationToken: preview.result.confirmationToken,
+          ...(preview.result.linkedStock ? { confirmShared: true as const } : {}),
         });
         await Promise.all([
           utils.inventory.invalidate(),
@@ -223,7 +224,7 @@ export function InventoryIssueUnitDialog({
             </div>
             <p className="text-sm text-muted-foreground">
               أدخل عدد وحدات الصرف في كل {currentUnit || "وحدة حالية"}. استخدم 1
-              إذا بقيت الوحدة نفسها.
+              إذا بقيت الوحدة نفسها أو كنت تصحح المسمى دون تغيير الكمية.
             </p>
             {units.error && (
               <p role="alert" className="text-sm text-destructive">
@@ -250,7 +251,48 @@ export function InventoryIssueUnitDialog({
                     )}
                   </strong>
                 </p>
-                {preview.result.requests.length > 0 && (
+                {preview.result.linkedStock && (
+                <div className="space-y-2 rounded-md border p-3">
+                  <p className="font-medium">المخازن المرتبطة بالدفعات نفسها</p>
+                  <ul className="space-y-1">
+                    {preview.result.linkedStock.map(row => (
+                      <li key={row.id} className="flex flex-wrap justify-between gap-x-2">
+                        <span>{row.warehouse} (سجل {row.id})</span>
+                        <span>
+                          من {formatQuantity(row.quantity, row.unit)} إلى{" "}
+                          {formatQuantity(row.quantity, preview.result.after.unit)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  {!preview.result.blockers.length && (
+                    <p role="status" className="text-amber-800 dark:text-amber-300">
+                      سيُعتمد تغيير الوحدة لجميع السجلات المعروضة معًا. تأكد من أن
+                      كل وحدة قديمة تقابل وحدة جديدة واحدة. لن تتغير الكميات أو التكاليف.
+                    </p>
+                  )}
+                </div>
+              )}
+              {preview.result.correctUnitOnly && !preview.result.linkedStock && (
+                <p role="status" className="rounded-md bg-emerald-50 p-2 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">
+                  الوحدة المختارة تطابق وحدة جميع اللوتات. سيتم تصحيح وحدة
+                  المخزون مع بقاء الكمية والقيمة المالية وبيانات اللوتات كما هي.
+                </p>
+              )}
+              {preview.result.preservedReturns && (
+                <div className="rounded-md bg-muted p-2">
+                  <p className="font-medium">مرتجعات المورد بوحداتها الأصلية</p>
+                  <ul className="my-1 max-h-28 list-inside list-disc overflow-y-auto">
+                    {preview.result.preservedReturns.map(item => (
+                      <li key={item.returnNumber}>
+                        <bdi>{item.returnNumber}</bdi> — {formatQuantity(item.quantity, item.unit)}
+                      </li>
+                    ))}
+                  </ul>
+                  <p>لن تتغير سندات المرتجعات أو قيمها. تأكد أن كل وحدة حالية تعادل وحدة صرف واحدة فعليًا.</p>
+                </div>
+              )}
+              {preview.result.requests.length > 0 && (
                   <div>
                     <p className="font-medium">المتبقي في الطلبات المرتبطة</p>
                     <ul className="mt-2 list-inside list-disc space-y-1">
@@ -259,19 +301,24 @@ export function InventoryIssueUnitDialog({
                           key={`${request.kind}:${request.reference}:${index}`}
                         >
                           {requestLabels[request.kind]}{" "}
-                          <bdi>{request.reference}</bdi> من{" "}
-                          {formatQuantity(
-                            request.beforeQuantity,
-                            preview.result.before.unit
-                          )}{" "}
-                          إلى{" "}
-                          {formatQuantity(
-                            request.afterQuantity,
-                            preview.result.after.unit
+                          <bdi>{request.reference}</bdi>{" "}
+                          {request.preservePurchaseUnit ? (
+                            <>المتبقي {formatQuantity(request.beforeQuantity, request.fromUnit)} بوحدة الشراء الأصلية.</>
+                          ) : (
+                            <>
+                              من {formatQuantity(request.beforeQuantity, request.fromUnit)}{" "}
+                              إلى {formatQuantity(request.afterQuantity, request.toUnit)}
+                            </>
                           )}
                         </li>
                       ))}
                     </ul>
+                    {preview.result.requests.some(request => request.preservePurchaseUnit) && (
+                      <p className="mt-2 rounded-md bg-muted p-2">
+                        تبقى مستندات الشراء والتسعير والاعتماد كما صدرت.
+                        تأكد قبل الاعتماد أن كل وحدة حالية تعادل وحدة صرف واحدة فعليًا.
+                      </p>
+                    )}
                   </div>
                 )}
                 {preview.result.blockers.length > 0 && (
@@ -331,7 +378,9 @@ export function InventoryIssueUnitDialog({
             onClick={confirm}
           >
             {mode === "approve"
-              ? "تأكيد اعتماد وحدة الصرف"
+              ? preview?.result.linkedStock
+                ? "تأكيد اعتماد الوحدة لجميع السجلات"
+                : "تأكيد اعتماد وحدة الصرف"
               : "تأكيد تحديث الكتالوج"}
           </Button>
         </DialogFooter>

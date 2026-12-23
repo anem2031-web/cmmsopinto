@@ -41,7 +41,7 @@ export const inventoryRouter = router({
     return previewIssueUnitConversion(database, input);
   }),
   approveIssueUnitConversion: issueUnitProcedure.input(issueUnitConversionInput.extend({
-    confirmationToken: z.string().regex(/^[a-f0-9]{64}$/),
+    confirmationToken: z.string().regex(/^[a-f0-9]{64}$/), confirmShared: z.literal(true).optional(),
   })).mutation(({ input, ctx }) => db.withTransaction(tx => approveIssueUnitConversion(tx, input, ctx.issueUnitActorId))),
   matchCatalogIssueUnit: issueUnitProcedure.input(z.object({
     inventoryId: z.number().int().positive(),

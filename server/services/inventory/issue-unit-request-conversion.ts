@@ -1,7 +1,10 @@
 import { sql, type SQL } from "drizzle-orm";
+import { readScopeChunks } from "../../_core/authz/read-batch";
 
 export type IssueUnitRequestInput = {
   inventoryId: number;
+  // Only supplied by the server after validating the complete shared lot group.
+  sharedInventoryIds?: readonly number[];
   catalogItemId: number | null;
   warehouseId: number | null;
   fromUnit: string;
@@ -17,9 +20,11 @@ export type IssueUnitRequestEffect = {
   afterQuantity: number;
   fromUnit: string;
   toUnit: string;
+  preservePurchaseUnit?: true;
 };
 
-type PurchaseLink = { kind: "ticket" | "pmv2" | "operational"; id: number; quantity: number; purchaseItemId: number };
+type PurchaseLink = { id: number; quantity: number; purchaseItemId: number } &
+  ({ kind: "ticket" | "pmv2" } | { kind: "operational"; purchaseOrderId: number });
 type RequestWrite = { effect: IssueUnitRequestEffect; queries: SQL[]; oldValues: unknown };
 export type IssueUnitRequestPlan = { affected: IssueUnitRequestEffect[]; changes: RequestWrite[]; blockers: string[] };
 type Database = { execute(query: SQL): Promise<unknown> };
@@ -95,9 +100,9 @@ type Pmv2Request = { id: number; status: string; requestedQuantity: string; rece
 type Pmv2Link = { id: number; materialRequestItemId: number; purchaseOrderItemId: number; linkedQuantity: string };
 type Pmv2Movement = { id: number; taskItemId: number; action: string; note: string };
 type OperationalNeed = { id: number; orderId: number; reference: string; quantity: string; issued: string; dispatchContext?: string | Record<string, unknown> | null };
-type OperationalLink = { orderItemId: number; purchaseOrderItemId: number; quantity: number; unit: string };
+type OperationalLink = { orderItemId: number; purchaseOrderId: number; purchaseOrderItemId: number; quantity: number; unit: string };
 type PurchaseLine = {
-  id: number; reference: string; quantity: number; unit: string | null; status: string; batchId: number | null;
+  id: number; purchaseOrderId: number; reference: string; quantity: number; unit: string | null; status: string; batchId: number | null;
   orderStatus: string; receivedAt: string | null; accountingApprovedAt: string | null; managementApprovedAt: string | null;
   receivedQuantity: number | null; deliveredQuantity: number | null; returnedQuantity: number | null;
   estimatedUnitCost: string | null; actualUnitCost: string | null; catalogItemId: number | null;
@@ -110,11 +115,19 @@ export async function planIssueUnitRequests(
   { lock = false }: { lock?: boolean } = {}
 ): Promise<IssueUnitRequestPlan> {
   const { inventoryId, catalogItemId, warehouseId, fromUnit, toUnit, factor } = input;
+  const members = new Set(input.sharedInventoryIds ?? [inventoryId]);
+  if (input.sharedInventoryIds && (factor !== 1 || !catalogItemId || !members.has(inventoryId) || members.size < 2))
+    throw new Error("تعذّر تحديد نطاق اعتماد الوحدة المشتركة");
   const plan: IssueUnitRequestPlan = { affected: [], changes: [], blockers: [] };
   if (!fromUnit || (fromUnit === toUnit && factor === 1)) return plan;
   const locking = lock ? sql` FOR UPDATE` : sql``;
-  const record = (kind: IssueUnitRequestEffect["kind"], id: number, reference: string, beforeQuantity: number, afterQuantity: number, queries: SQL[], oldValues: unknown) => {
-    const effect = { kind, id, reference, beforeQuantity, afterQuantity, fromUnit, toUnit };
+  const record = (kind: IssueUnitRequestEffect["kind"], id: number, reference: string, beforeQuantity: number,
+    afterQuantity: number, queries: SQL[], oldValues: unknown, preservePurchaseUnit = false) => {
+    const effect: IssueUnitRequestEffect = { kind, id, reference, beforeQuantity, afterQuantity, fromUnit, toUnit };
+    if (preservePurchaseUnit) {
+      effect.preservePurchaseUnit = true;
+      effect.toUnit = fromUnit;
+    }
     plan.affected.push(effect);
     plan.changes.push({ effect, queries, oldValues });
   };
@@ -127,11 +140,18 @@ export async function planIssueUnitRequests(
       WHERE i.linkedItemId=${catalogItemId} AND COALESCE(i.isFrozen,0)=0 ORDER BY i.id${locking}`);
     const source = stock.find(row => Number(row.id) === inventoryId);
     const effectiveWarehouseId = source?.warehouseId ?? warehouseId;
+    const included = stock.filter(row => members.has(Number(row.id)));
+    if (input.sharedInventoryIds && (included.length !== members.size ||
+      included.some(item => !item.warehouseId || item.unit !== fromUnit))) {
+      plan.blockers.push("تغيّر نطاق المخازن المرتبطة. أعد معاينة التحويل.");
+      return plan;
+    }
+    const stores = new Set(input.sharedInventoryIds ? included.map(item => Number(item.warehouseId)) : [effectiveWarehouseId]);
     const isMain = source?.warehouseType === "main";
-    const scopedTo = (target: number, demand: number) => target === effectiveWarehouseId || (isMain &&
+    const scopedTo = (target: number, demand: number) => stores.has(target) || (isMain &&
       stock.filter(row => Number(row.warehouseId) === target && row.unit === fromUnit)
         .reduce((sum, row) => sum + Number(row.quantity), 0) < demand);
-    const scopeConflict = (target: number, includeMain = isMain) => stock.some(row => Number(row.id) !== inventoryId &&
+    const scopeConflict = (target: number, includeMain = isMain) => stock.some(row => !members.has(Number(row.id)) &&
       (row.unit === toUnit || (Number(row.quantity) > 0 && row.unit === fromUnit)) &&
       (Number(row.warehouseId) === target || (includeMain && row.warehouseType === "main")));
     const tickets = (await readRows<TicketNeed>(db, sql`SELECT n.id,n.assignmentId,n.warehouseId,n.materialRound,n.originalItemName,
@@ -160,7 +180,7 @@ export async function planIssueUnitRequests(
           if (sources.some(link => link.sourceKind === "transfer")) throw new Error("يوجد تحويل مخزني موثق لهذا الاحتياج");
           if (!isMain && sources.some(link => link.sourceKind === "purchase")) throw new Error("الشراء المرتبط يغذي المستودع الرئيسي");
           const previous = deliveries.filter(delivery => delivery.needId === row.id);
-          if (previous.some(delivery => delivery.inventoryId !== inventoryId || delivery.unit?.trim() !== fromUnit))
+          if (previous.some(delivery => !members.has(delivery.inventoryId) || delivery.unit?.trim() !== fromUnit))
             throw new Error("الصرف السابق لا يتبع هذا الرصيد بوحدته الأصلية");
           const priorIssued = previous.reduce((sum, delivery) => sum + Number(delivery.issuedQuantity), 0);
           const priorReturned = previous.reduce((sum, delivery) => sum + Number(delivery.returnedQuantity), 0);
@@ -209,7 +229,7 @@ export async function planIssueUnitRequests(
       .filter(row => Number(row.parsed.teamWarehouseId) === Number(row.warehouseId));
     const pmv2Routes = Array.from(new Map(sameTeamRoutes.slice().reverse().map(row => [row.taskItemId, row])).values())
       .filter(row => String(row.parsed.unit).trim() === fromUnit &&
-        (Number(row.parsed.inventoryId) === inventoryId ||
+        (members.has(Number(row.parsed.inventoryId)) ||
           (row.parsed.route === "material_request" && scopedTo(Number(row.warehouseId), Number(row.parsed.requestedQuantity)))));
     if (pmv2Routes.length) {
       const requestIds = Array.from(new Set(pmv2Routes.map(row => Number(row.parsed.materialRequestItemId || 0)).filter(Boolean)));
@@ -238,7 +258,7 @@ export async function planIssueUnitRequests(
             return matches ? [{ ...item, parsed: note }] : [];
           });
           if (previous.some(item => item.action !== "material_issue_linked" ||
-            Number(item.parsed.inventoryId) !== inventoryId || String(item.parsed.unit).trim() !== fromUnit ||
+            !members.has(Number(item.parsed.inventoryId)) || String(item.parsed.unit).trim() !== fromUnit ||
             item.parsed.originalQuantity != null || item.parsed.replacementPlanId != null))
             throw new Error("يوجد تحويل أو تسوية استخدام أو صرف من رصيد آخر لهذا الاحتياج");
           if (Number(request?.issuedToTeamQuantity || 0) > 0)
@@ -287,16 +307,16 @@ export async function planIssueUnitRequests(
         WHERE i.catalogItemId=${catalogItemId} AND TRIM(i.unit)=${fromUnit} AND o.status IN ('pending','approved')
         ORDER BY i.id${locking}`);
       const purchaseLinks = operational.length && operationalSchema.some(row => row.TABLE_NAME === "operational_issue_purchase_links")
-        ? await readRows<OperationalLink>(db, sql`SELECT orderItemId,purchaseOrderItemId,quantity,unit FROM operational_issue_purchase_links
+        ? await readRows<OperationalLink>(db, sql`SELECT orderItemId,purchaseOrderId,purchaseOrderItemId,quantity,unit FROM operational_issue_purchase_links
             WHERE orderItemId IN (${numberIds(operational.map(row => row.id))}) ORDER BY orderItemId${locking}`) : [];
       const changedOrders = new Set<number>();
       for (const row of operational) {
         try {
           if (Number(row.issued) >= Number(row.quantity)) continue;
           const context = typeof row.dispatchContext === "string" ? noteObject(row.dispatchContext) : row.dispatchContext;
-          if (context && Number(context.warehouseId) !== effectiveWarehouseId) continue;
+          if (context && !stores.has(Number(context.warehouseId))) continue;
           if (!context) {
-            if (Number(source?.quantity ?? 0) > 0) throw new Error("طلب صرف قديم بلا مخزن محدد يعتمد على الوحدة الحالية");
+            if (included.some(item => Number(item.quantity) > 0)) throw new Error("طلب صرف قديم بلا مخزن محدد يعتمد على الوحدة الحالية");
             continue;
           }
           if (scopeConflict(Number(context.warehouseId), false)) throw new Error("يوجد سجل مخزون آخر للوحدة الحالية أو المختارة في نطاق الطلب");
@@ -304,7 +324,7 @@ export async function planIssueUnitRequests(
           const next = convertOpenIssueQuantity(row.quantity, 0, factor, true);
           const link = purchaseLinks.find(item => item.orderItemId === row.id);
           if (link && link.unit.trim() !== fromUnit) throw new Error("وحدة رابط الشراء تختلف عن وحدة الطلب");
-          const requestLink = link ? { kind: "operational" as const, id: link.orderItemId,
+          const requestLink = link ? { kind: "operational" as const, id: link.orderItemId, purchaseOrderId: link.purchaseOrderId,
             quantity: convertQuantity(link.quantity, factor, 0, maxInt), purchaseItemId: link.purchaseOrderItemId } : null;
           const queries = [sql`UPDATE operational_issue_items SET quantity=${next.convertedTotal},unit=${toUnit} WHERE id=${row.id}`];
           if (!changedOrders.has(row.orderId)) {
@@ -318,15 +338,16 @@ export async function planIssueUnitRequests(
     }
   }
 
-  const receiptSources = await readRows<{ purchaseOrderItemId: number }>(db, sql`SELECT DISTINCT purchaseOrderItemId
-    FROM warehouse_receipt_items WHERE inventoryId=${inventoryId} AND purchaseOrderItemId IS NOT NULL
-    UNION SELECT purchaseOrderItemId FROM inventory_transactions WHERE inventoryId=${inventoryId}
-      AND purchaseOrderItemId IS NOT NULL AND type='in' AND transactionType='purchase' ORDER BY purchaseOrderItemId`);
+  const receiptSources = await readScopeChunks(Array.from(members), ids =>
+    readRows<{ purchaseOrderItemId: number }>(db, sql`SELECT DISTINCT purchaseOrderItemId
+      FROM warehouse_receipt_items WHERE inventoryId IN (${numberIds(ids)}) AND purchaseOrderItemId IS NOT NULL
+      UNION SELECT purchaseOrderItemId FROM inventory_transactions WHERE inventoryId IN (${numberIds(ids)})
+        AND purchaseOrderItemId IS NOT NULL AND type='in' AND transactionType='purchase' ORDER BY purchaseOrderItemId`));
   const receivedHere = new Set(receiptSources.map(source => Number(source.purchaseOrderItemId)));
   for (const source of receiptSources) poIds.add(source.purchaseOrderItemId);
   for (const link of links) poIds.add(link.purchaseItemId);
   if (poIds.size) {
-    const purchases = await readRows<PurchaseLine>(db, sql`SELECT i.id,p.poNumber AS reference,i.quantity,i.unit,i.status,i.batchId,
+    const purchases = await readScopeChunks(Array.from(poIds), ids => readRows<PurchaseLine>(db, sql`SELECT i.id,i.purchaseOrderId,p.poNumber AS reference,i.quantity,i.unit,i.status,i.batchId,
       p.status AS orderStatus,p.accountingApprovedAt,p.managementApprovedAt,i.receivedAt,
       i.receivedQuantity,i.deliveredQuantity,i.returnedQuantity,i.estimatedUnitCost,i.actualUnitCost,i.catalogItemId,
       (EXISTS(SELECT 1 FROM warehouse_receipt_items r WHERE r.purchaseOrderItemId=i.id AND r.inventoryId<>${inventoryId}) OR
@@ -335,7 +356,7 @@ export async function planIssueUnitRequests(
       EXISTS(SELECT 1 FROM supplier_return_cases c WHERE c.purchaseOrderItemId=i.id) AS hasSupplierReturn,
       EXISTS(SELECT 1 FROM delegate_pricing_bundle_items b WHERE b.purchaseOrderItemId=i.id AND b.removedAt IS NULL) AS hasPricingBundle
       FROM purchase_order_items i JOIN purchase_orders p ON p.id=i.purchaseOrderId
-      WHERE i.id IN (${numberIds(Array.from(poIds))}) ORDER BY i.id${locking}`);
+      WHERE i.id IN (${numberIds(ids)}) ORDER BY i.id${locking}`));
     for (const id of Array.from(poIds).sort((a, b) => a - b)) {
       const row = purchases.find(line => line.id === id);
       const sources = links.filter(link => link.purchaseItemId === id);
@@ -364,8 +385,17 @@ export async function planIssueUnitRequests(
           if (next.before !== 0 || !row.receivedAt || !receivedHere.has(id) || sources.some(link => link.kind !== "ticket"))
             throw new Error("الشراء المستلم مرتبط بمسار تغطية يتطلب وحدة البند الأصلية");
         } else {
-          if (row.batchId != null || Number(row.hasPricingBundle) || row.accountingApprovedAt != null || row.managementApprovedAt != null)
-            throw new Error("الطلب مرتبط بمستند تسعير أو اعتماد يعتمد على وحدة البند الأصلية");
+          if (row.batchId != null || Number(row.hasPricingBundle) || row.accountingApprovedAt != null || row.managementApprovedAt != null) {
+            if (factor !== 1)
+              throw new Error("الطلب مرتبط بمستند تسعير أو اعتماد. يُسمح بتصحيح اسم الوحدة فقط بمعامل 1 إذا تساوت الكميتان فعليًا");
+            if (sources.some(link => link.kind === "operational" &&
+              (link.purchaseOrderId !== row.purchaseOrderId || link.quantity !== Number(row.quantity))))
+              throw new Error("بيانات بند الشراء لا تطابق رابط الصرف التشغيلي. راجع الطلب قبل اعتماد الوحدة");
+            // The operational link snapshots the purchase, not the stock unit.
+            // Bind both to confirmation without rewriting the line or its links.
+            record("purchase", row.id, row.reference, next.before, next.before, [], row, true);
+            continue;
+          }
           const estimatedUnitCost = convertPrice(row.estimatedUnitCost, factor);
           const actualUnitCost = convertPrice(row.actualUnitCost, factor);
           queries.push(sql`UPDATE purchase_order_items SET quantity=${next.convertedTotal},unit=${toUnit},
