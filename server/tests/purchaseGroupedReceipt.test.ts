@@ -125,6 +125,16 @@ describe("purchase invoice arithmetic", () => {
   });
 });
 describe('real grouped receipt writer on disposable transactional data',()=>{
+  it.each(["000000000000000", "31000000000003", "3100000000000003", "210000000000003", "310000000000002", "31a000000000003"])("rejects malformed supplier VAT %s before any reads", async vendorTaxNumber => {
+    await expect(caller().warehouseReceiptsV2.receiveFromPurchaseV2({...input(),vendorTaxNumber}))
+      .rejects.toMatchObject({code:"BAD_REQUEST", message:expect.stringContaining("15 رقمًا")});
+    expect(f.reads).toHaveLength(0);
+    expect(f.receipts).toHaveLength(0);
+  });
+  it.each([" ٣١٠٠٠٠٠٠٠٠٠٠٠٠٣ ", "۳۱۰۰۰۰۰۰۰۰۰۰۰۰۳"])("normalizes supplier VAT %s on purchase receipts", async vendorTaxNumber => {
+    await caller().warehouseReceiptsV2.receiveFromPurchaseV2({...input(),vendorTaxNumber});
+    expect(f.receipts[0].vendorTaxNumber).toBe(input().vendorTaxNumber);
+  });
   it.each([{vendorName:" "},{vendorTaxNumber:""},{invoiceNumber:" "},{invoiceDate:""},{invoiceDate:"2026-02-30"},{isNewSupplier:false}])("requires invoice details before DB work %j",async patch=>{
     await expect(caller().warehouseReceiptsV2.receiveFromPurchaseV2({...input(),...patch})).rejects.toMatchObject({code:"BAD_REQUEST"});
     expect(f.reads).toHaveLength(0);

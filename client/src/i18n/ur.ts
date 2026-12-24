@@ -2533,7 +2533,7 @@ const ur: TranslationKeys = {
       noPendingInventoryEntry: "انوینٹری اندراج کے منتظر کوئی آئٹمز نہیں",
       confirmWarehouseFirst: "پہلے گودام کو سپلائی کی تصدیق ضروری ہے",
       sameInvoiceItems: "ایک ہی انوائس کے {count} آئٹمز",
-      uploadSupplierInvoice: "سپلائر انوائس اپ لوڈ کریں",
+      uploadSupplierInvoice: "وصولی شروع کریں",
       searchByName: "نام سے",
       searchByNumber: "نمبر سے",
       scanLotPlaceholder: "لاٹ QR اسکین کریں یا Lot Code درج کریں...",

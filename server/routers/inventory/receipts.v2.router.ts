@@ -9,7 +9,7 @@ import { z } from "zod";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { catalogAuditLogs, catalogItems, catalogUnits, catalogSuppliers, catalogSupplierAliases, catalogSupplierItemAliases, catalogSupplierCandidates, warehouseReceipts, warehouses } from "../../../drizzle/schema";
 import { INVALID_CONVERSION_MESSAGE, receiptInOrderUnits } from "../../../shared/receipt-conversion";
-import { purchaseHeaderError, purchaseReceiptError } from "../../../shared/purchase-receipt-totals";
+import { normalizeSupplierVat, purchaseHeaderError, purchaseReceiptError } from "../../../shared/purchase-receipt-totals";
 import { getActiveCatalogUnitCanonicalName } from "../../_core/catalog-unit-governance";
 import { router, inventoryReadProcedure, warehouseProcedure, adminOwnerProcedure } from "../_shared/procedures";
 import { assertReceiptAnalysisAccess, assertStandaloneReceiptActor } from "../../_core/authz/standalone-receipt";
@@ -439,7 +439,7 @@ export const receiptsV2Router = router({
       sourceInvoiceNumber: z.string().max(100).optional(),
       vendorName:       z.string().optional(),
       vendorNameEn:     z.string().optional(),
-      vendorTaxNumber:  z.string().optional(),
+      vendorTaxNumber:  z.string().transform(normalizeSupplierVat).optional(),
       // 2B-2: إما مورد Master موجود أو "مورد جديد" يتحول إلى Candidate.
       catalogSupplierId: z.number().optional(),
       isNewSupplier:     z.boolean().default(false),

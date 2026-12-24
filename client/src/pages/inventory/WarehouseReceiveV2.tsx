@@ -1,7 +1,7 @@
 import { useYourWorkReturn } from "@/hooks/useYourWorkReturn";
 import { printInventoryLabels } from "@/lib/printInventoryLabels";
 import { INVALID_CONVERSION_MESSAGE, receiptConversionPreview } from "@shared/receipt-conversion";
-import { lineWithVat, purchaseHeaderError, purchaseLineTotals, purchaseReceiptReview, roundItemVat, suggestedInvoiceAmounts } from "@shared/purchase-receipt-totals";
+import { lineWithVat, normalizeSupplierVat, purchaseHeaderError, purchaseLineTotals, purchaseReceiptReview, roundItemVat, suggestedInvoiceAmounts, validSupplierVat } from "@shared/purchase-receipt-totals";
 import { useState, useEffect, useRef } from "react";
 import QRCode from "qrcode";
 import { trpc } from "@/lib/trpc";
@@ -326,7 +326,7 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
       setInvoiceData({
         vendorName:      inv.vendorName,
         vendorNameEn:    inv.vendorNameEn,
-        vendorTaxNumber: inv.vendorTaxNumber,
+        vendorTaxNumber: normalizeSupplierVat(String(inv.vendorTaxNumber ?? "")),
         invoiceNumber:   inv.invoiceNumber,
         invoiceDate:     inv.invoiceDate,
         subtotal:        inv.subtotal,
@@ -1098,12 +1098,15 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
                 </Field>
                 <Field label="الرقم الضريبي">
                   <Input
+                    aria-label="الرقم الضريبي" inputMode="numeric"
+                    aria-invalid={!!invoiceData.vendorTaxNumber && !validSupplierVat(invoiceData.vendorTaxNumber)}
                     value={invoiceData.vendorTaxNumber || ""}
                     onChange={e => {
-                      setInvoiceData(p => ({ ...p, vendorTaxNumber: e.target.value }));
+                      const vendorTaxNumber = normalizeSupplierVat(e.target.value);
+                      setInvoiceData(p => ({ ...p, vendorTaxNumber }));
                       if (selectedSupplier?.taxNumber) setSelectedSupplier(null);
                     }}
-                    placeholder="3xxxxxxxxxxxxxx" dir="ltr" className="font-mono"
+                    placeholder="3xxxxxxxxxxxxx3" dir="ltr" className="font-mono"
                   />
                 </Field>
 
@@ -1150,7 +1153,7 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
                                   ...previous,
                                   vendorName: match.nameAr,
                                   vendorNameEn: match.nameEn || undefined,
-                                  vendorTaxNumber: match.taxNumber || "",
+                                  vendorTaxNumber: normalizeSupplierVat(match.taxNumber || ""),
                                 }));
                               }}
                               className="w-full text-right rounded-md border bg-background hover:bg-muted/60 p-2.5 transition-colors"
@@ -1286,14 +1289,13 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
             </div>
           )}
 
-          <div className="overflow-x-auto rounded-lg border bg-card">
-            <table className="w-full min-w-[1220px] text-sm text-center tabular-nums [&_td]:border-e [&_td]:p-2">
-              <thead className="bg-emerald-50 text-teal-950">
-                <tr>{["م", "اسم الصنف", "الكود الداخلي", "باركود المصنع", "الكمية قبل التحويل", "سعر وحدة الشراء", "وحدة الصرف *", "معامل التحويل *", "الكمية بعد التحويل", "الضريبة", "الإجمالي"].map(title => (
+          <div className="lg:overflow-x-auto lg:rounded-lg lg:border lg:bg-card">
+            <table className="w-full text-sm text-center tabular-nums max-lg:grid max-lg:grid-cols-1 max-lg:gap-3 lg:min-w-[940px] lg:[&_td]:border-e lg:[&_td]:p-2">
+              <thead className="bg-emerald-50 text-teal-950 max-lg:hidden">
+                <tr>{["م", "اسم الصنف", "الكمية قبل التحويل", "سعر وحدة الشراء", "وحدة الصرف *", "معامل التحويل *", "الكمية بعد التحويل", "الضريبة", "الإجمالي"].map(title => (
                   <th key={title} scope="col" className="border-e p-2">{title}</th>
                 ))}</tr>
               </thead>
-              <tbody>
                 {items.map((item, index) => (
                   <ReceiveItemCard
                     issueUnits={issueUnits}
@@ -1312,10 +1314,9 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
                     onDelete={items.length > 1 ? () => setItems(prev => prev.filter((_, i) => i !== index)) : undefined}
                   />
                 ))}
-              </tbody>
             </table>
           </div>
-          <p className="text-xs text-muted-foreground"><span className="xl:hidden">مرّر الجدول أفقيًا لعرض بقية الحقول. </span>اضغط اسم الصنف لعرض التفاصيل ومطابقة الكتالوج. معامل التحويل هو عدد وحدات الصرف داخل وحدة الشراء. أدخل 1 إذا كانت الوحدة نفسها.</p>
+          <p className="text-xs text-muted-foreground">اضغط اسم الصنف لعرض الكود والباركود ومطابقة الكتالوج. معامل التحويل هو عدد وحدات الصرف داخل وحدة الشراء، ويُضبط على 1 عند تطابق الوحدتين.</p>
           {conversionMissing && <p className="text-sm text-destructive">أكمل الكميات ووحدات الصرف ومعاملات التحويل الموجبة لكل الأصناف.</p>}
           <InvoiceComparison review={review} />
           <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 rounded-lg bg-slate-900 p-3 text-white shadow-lg">
@@ -1519,12 +1520,13 @@ function ReceiveItemCard({ issueUnits, adjustment, exceeded, item, index, poCand
   const adjusted = adjustment != null && adjustment !== "0.00";
   const invalidVat = adjustment == null || (exceeded && adjusted);
   const linkedCode = item.internalCode; // The inventory code is assigned on linking or receipt, not the catalog ID.
-  return <>
-    <tr id={`receive-item-card-${index}`} className={cn("border-t scroll-mt-4",
+  const sameUnit = !!item.issueUnit && item.issueUnit.trim() === item.purchaseUnit.trim();
+  return <tbody className="max-lg:block max-lg:min-w-0 max-lg:rounded-xl max-lg:border max-lg:bg-card">
+    <tr id={`receive-item-card-${index}`} className={cn("scroll-mt-4 lg:border-t max-lg:relative max-lg:grid max-lg:grid-cols-2 max-lg:gap-3 max-lg:rounded-xl max-lg:p-3 max-lg:text-start max-lg:[&>td]:min-w-0",
       item.hasDiff && "bg-amber-50", catalogDecisionError && "bg-destructive/5")}>
-      <td>{index+1}</td>
-      <td className="min-w-44 max-w-60 text-start">
-        <button type="button" className="flex items-center gap-1 text-start font-semibold text-primary"
+      <td className="max-lg:absolute max-lg:start-3 max-lg:top-3 max-lg:rounded max-lg:bg-primary/10 max-lg:px-1.5 max-lg:font-bold max-lg:text-primary">{index+1}</td>
+      <td className="text-start max-lg:col-span-2 max-lg:border-b max-lg:pb-2 max-lg:ps-10 lg:min-w-40 lg:max-w-60">
+        <button type="button" className="flex w-full items-center gap-1 text-start font-semibold text-primary [overflow-wrap:anywhere]"
           aria-expanded={item.expanded} onClick={() => onUpdate({ expanded: !item.expanded })}>
           {item.expanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
           {item.itemName || "اسم الصنف"}
@@ -1532,10 +1534,8 @@ function ReceiveItemCard({ issueUnits, adjustment, exceeded, item, index, poCand
         {!item.linkedItemId && !item.isNewCatalogItem && <span className="text-xs text-amber-800">راجع مطابقة الكتالوج</span>}
         {item.hasDiff && <span className="text-xs text-amber-800">فرق عن الطلب</span>}
       </td>
-      <td className="font-mono text-xs" dir="ltr" title={linkedCode || "يتحدد عند الربط بالمخزون أو تأكيد الاستلام"}>{linkedCode || "—"}</td>
-      <td className="min-w-32"><Input aria-label="باركود المصنع" value={item.manufacturerBarcode || ""}
-        onChange={e => onUpdate({ manufacturerBarcode: e.target.value })} dir="ltr" /></td>
-      <td className="min-w-32">
+      <td className="lg:min-w-32">
+        <span className="mb-1 block text-xs text-muted-foreground lg:hidden">الكمية قبل التحويل</span>
         <div className="flex items-center gap-1">
           <Input type="number" aria-label="الكمية المستلمة" min={0.001} step={0.001} dir="ltr"
             className={cn("min-w-16",item.receivedQuantity !== item.requestedQuantity && "border-amber-400")}
@@ -1544,26 +1544,40 @@ function ReceiveItemCard({ issueUnits, adjustment, exceeded, item, index, poCand
           <span className="text-xs" title="وحدة الاستلام الفعلية">{item.purchaseUnit}</span>
         </div>
       </td>
-      <td className="min-w-28">
+      <td className="lg:min-w-28">
+        <span className="mb-1 block text-xs text-muted-foreground lg:hidden">سعر وحدة الشراء</span>
         <Input aria-label="سعر وحدة الشراء قبل الضريبة" type="number" min={0} step={0.0001} dir="ltr"
           value={editingPrice ? item.unitCost : displayPrice(item.unitCost)} placeholder="0.00"
           onFocus={() => setEditingPrice(true)} onBlur={() => setEditingPrice(false)} onChange={e => onUpdate({ unitCost: e.target.value })}
           className={cn(item.expectedUnitCost && Math.abs(Number(item.unitCost)-Number(item.expectedUnitCost))>0.01 && "border-amber-400")}/>
+        {item.expectedUnitCost != null && item.expectedUnitCost !== "" &&
+          <span className="mt-1 block text-xs text-muted-foreground">السعر المتوقع <bdi>{displayPrice(String(item.expectedUnitCost))}</bdi></span>}
       </td>
-      <td className="min-w-28">
+      <td className="lg:min-w-28">
+        <span className="mb-1 block text-xs text-muted-foreground lg:hidden">وحدة الصرف *</span>
         <select required aria-label="وحدة الصرف" value={item.issueUnit || ""}
-          className="w-full rounded-md border bg-background py-2 text-sm" onChange={e=>onUpdate({issueUnit:e.target.value})}>
+          className="w-full rounded-md border bg-background py-2 text-sm" onChange={e => {
+            const issueUnit = e.target.value;
+            // Never carry a pack size over to a different issue unit.
+            onUpdate({ issueUnit, conversionFactor: issueUnit && issueUnit.trim() === item.purchaseUnit.trim() ? 1 : 0 });
+          }}>
           <option value="">اختر الوحدة</option>
           {issueUnits.map(unit=><option key={unit} value={unit}>{unit}</option>)}
         </select>
       </td>
-      <td className="min-w-24">
+      <td className="lg:min-w-24">
+        <span className="mb-1 block text-xs text-muted-foreground lg:hidden">معامل التحويل *</span>
         <Input type="number" required min={0.001} step={0.001} dir="ltr" aria-label="معامل التحويل"
+          readOnly={sameUnit} className="read-only:bg-muted"
           aria-invalid={!(item.conversionFactor>0)} value={item.conversionFactor || ""}
           onChange={e => onUpdate({ conversionFactor:Number(e.target.value) || 0 })} />
       </td>
-      <td className="font-semibold text-teal-700">{preview && item.issueUnit ? <>{preview.stockQuantity} {item.issueUnit}</> : "—"}</td>
-      <td className="min-w-36">
+      <td className="font-semibold text-teal-700">
+        <span className="mb-1 block text-xs font-normal text-muted-foreground lg:hidden">الكمية بعد التحويل</span>
+        {preview && item.issueUnit ? <>{preview.stockQuantity} {item.issueUnit}</> : "—"}
+      </td>
+      <td className="lg:min-w-36">
+        <span className="mb-1 block text-xs text-muted-foreground lg:hidden">الضريبة</span>
         <div className="flex items-center gap-1">
           <AmountInput label={`ضريبة البند ${index+1}`} invalid={invalidVat}
             value={item.taxAmount} onValue={taxAmount => onUpdate({taxAmount})}/>
@@ -1573,14 +1587,25 @@ function ReceiveItemCard({ issueUnits, adjustment, exceeded, item, index, poCand
         </div>
         <span className="text-xs text-muted-foreground">المحسوبة {calculated?.taxAmount ?? "—"}</span>
       </td>
-      <td dir="ltr" className="font-bold">{item.lineTotal || "—"}</td>
+      <td className="font-bold max-lg:col-span-2 max-lg:flex max-lg:justify-between max-lg:border-t max-lg:pt-2">
+        <span className="lg:hidden">الإجمالي شامل الضريبة</span>
+        <bdi dir="ltr">{item.lineTotal || "—"}</bdi>
+      </td>
     </tr>
-    {item.expanded && <tr><td colSpan={11} className="bg-muted/30 text-start">
-      <div className="sticky start-0 grid max-w-[min(85vw,1000px)] gap-3 p-2 md:grid-cols-2">
-        <div className="space-y-3">
-          <div className="flex items-center gap-3 text-xs text-muted-foreground">
+    {item.expanded && <tr className="max-lg:block"><td colSpan={9} className="bg-muted/30 text-start max-lg:block max-lg:p-1">
+      <div className="grid grid-cols-1 gap-3 p-2 md:grid-cols-2 lg:sticky lg:start-0 lg:max-w-[min(85vw,1000px)]">
+        <div className="min-w-0 space-y-3">
+          <div className="grid grid-cols-2 items-center gap-3">
+            <Field label="الكود الداخلي">
+              <bdi className="block break-all font-mono text-sm" title="يتحدد عند الربط بالمخزون أو تأكيد الاستلام">{linkedCode || "—"}</bdi>
+            </Field>
+            <Field label="باركود المصنع">
+              <Input aria-label="باركود المصنع" value={item.manufacturerBarcode || ""}
+                onChange={e => onUpdate({ manufacturerBarcode: e.target.value })} dir="ltr" />
+            </Field>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
             <span>وحدة الاستلام الفعلية <strong>{item.purchaseUnit}</strong></span>
-            {item.expectedUnitCost && <span>السعر المتوقع <bdi>{item.expectedUnitCost}</bdi></span>}
             {preview && item.issueUnit && <span>تكلفة وحدة الصرف قبل الضريبة <bdi>{preview.issueUnitCost.toFixed(4)}</bdi></span>}
           </div>
         {/* ربط الصنف ببند طلب الشراء — اختياري: قد يكون الصنف زائداً عن
@@ -2011,7 +2036,7 @@ function ReceiveItemCard({ issueUnits, adjustment, exceeded, item, index, poCand
         </div>
       </div>
     </td></tr>}
-  </>;
+  </tbody>;
 }
 
 function ReceiptTotalsAlert({ message }: { message: string }) {

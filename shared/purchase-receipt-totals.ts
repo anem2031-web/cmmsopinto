@@ -75,11 +75,23 @@ export function lineWithVat(line: LineInput, value: string) {
   };
 }
 
+export function normalizeSupplierVat(value: string) {
+  return value.trim()
+    .replace(/[٠-٩]/g, c => String("٠١٢٣٤٥٦٧٨٩".indexOf(c)))
+    .replace(/[۰-۹]/g, c => String("۰۱۲۳۴۵۶۷۸۹".indexOf(c)));
+}
+
+// ZATCA BR-KSA-40 checks format only, not the supplier's registration status.
+export function validSupplierVat(value: string) {
+  return /^3\d{13}3$/.test(normalizeSupplierVat(value));
+}
+
 export function purchaseHeaderError(header: InvoiceHeader & {
   vendorName?: string; vendorTaxNumber?: string; invoiceDate?: string; invoiceNumber?: string;
   catalogSupplierId?: number; isNewSupplier?: boolean;
 }) {
   if (!header.vendorName?.trim() || !header.vendorTaxNumber?.trim()) return "أدخل اسم المورد والرقم الضريبي.";
+  if (!validSupplierVat(header.vendorTaxNumber)) return "أدخل رقمًا ضريبيًا من 15 رقمًا يبدأ وينتهي بالرقم 3.";
   if (!!header.catalogSupplierId === !!header.isNewSupplier) return "اختر المورد المسجل أو حدد موردًا جديدًا.";
   if (!header.invoiceNumber?.trim()) return "أدخل رقم الفاتورة.";
   const date = header.invoiceDate || "";

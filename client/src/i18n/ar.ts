@@ -2613,7 +2613,7 @@ const ar = {
       noPendingInventoryEntry: "لا توجد أصناف بانتظار إدخال المخزون",
       confirmWarehouseFirst: "يجب أولاً تأكيد التوريد للمستودع",
       sameInvoiceItems: "{count} صنف من نفس الفاتورة",
-      uploadSupplierInvoice: "رفع فاتورة المورد",
+      uploadSupplierInvoice: "بدء الاستلام",
       searchByName: "بالاسم",
       searchByNumber: "بالرقم",
       scanLotPlaceholder: "امسح QR الدفعة أو أدخل Lot Code...",

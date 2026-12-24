@@ -2553,7 +2553,7 @@ const en: TranslationKeys = {
       noPendingInventoryEntry: "No items waiting for inventory entry",
       confirmWarehouseFirst: "Warehouse delivery must be confirmed first",
       sameInvoiceItems: "{count} item(s) from the same invoice",
-      uploadSupplierInvoice: "Upload supplier invoice",
+      uploadSupplierInvoice: "Start receiving",
       searchByName: "By name",
       searchByNumber: "By number",
       scanLotPlaceholder: "Scan lot QR or enter Lot Code...",
