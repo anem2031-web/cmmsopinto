@@ -5,6 +5,8 @@ import { ExternalWorkshopPricingFields, externalWorkshopForm, externalWorkshopIs
 import { externalMaintenanceLabels } from "@/i18n/externalMaintenanceFollowup";
 import { isItTeamRole, MAINTENANCE_RESPONSIBLE_DEPARTMENT } from "@shared/roles";
 import { useState, useRef } from "react";
+import { useLocation } from "wouter";
+import { readHistoryEntryState, writeHistoryEntryState } from "@/lib/backStack";
 import QRCode from "qrcode";
 import { mediaUrl } from "@/lib/mediaUrl";
 import { trpc } from "@/lib/trpc";
@@ -443,6 +445,7 @@ body{font-family:${dir === "rtl" ? "'Cairo',Arial,sans-serif" : "Arial,sans-seri
   );
 }
 export default function PurchaseCycle() {
+  const [, navigate] = useLocation();
   // Dialog states
   const [purchaseDialog, setPurchaseDialog] = useState<any>(null);
   const [cancelDialog, setCancelDialog] = useState<any>(null);
@@ -525,7 +528,9 @@ export default function PurchaseCycle() {
 
   // Determine active tab based on role
   const defaultTab = isAdminOrOwner ? "purchase" : isDelegate ? "purchase" : isWarehouse ? "warehouse" : "purchase";
-  const [activeTab, setActiveTab] = useState(defaultTab);
+  const [selectedTab, setActiveTab] = useState<string | null>(null);
+  const resumeEntry = isWarehouse && user?.id != null && readHistoryEntryState<number>("inventoryEntryUser") === user.id;
+  const activeTab = selectedTab ?? (resumeEntry ? "inventory-entry" : defaultTab);
 
   // Data queries - admin/owner always enabled
   const { data: pendingEstimate = [], refetch: refetchEstimate } = trpc.purchaseOrders.pendingEstimateItems.useQuery(undefined, { enabled: isDelegate || isAdminOrOwner });
@@ -1141,7 +1146,11 @@ export default function PurchaseCycle() {
                           const poId = items[0]?.purchaseOrderId;
                           const purchaseOrderIds = Array.from(new Set<number>(items.map((item: any) => Number(item.purchaseOrderId))));
                           const sourceInvoice = items[0]?.supplierInvoiceNumber || "بدون رقم فاتورة";
-                          if (poId) window.location.href = `/warehouse/receive-v2?poId=${poId}&invoiceNumber=${encodeURIComponent(sourceInvoice)}&purchaseOrderIds=${purchaseOrderIds.join(",")}`;
+                          if (!poId) return;
+                          writeHistoryEntryState("inventoryEntryUser", user?.id);
+                          navigate(`/warehouse/receive-v2?poId=${poId}&invoiceNumber=${encodeURIComponent(sourceInvoice)}&purchaseOrderIds=${purchaseOrderIds.join(",")}`, {
+                            state: { fromInventoryEntry: true },
+                          });
                         }}
                       >
                         <Sparkles className="w-3.5 h-3.5" />

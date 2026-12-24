@@ -45,12 +45,20 @@ describe("Scoped Your Work destination Back handlers", () => {
   it("keeps all three warehouse page-exit fallbacks and does not hijack wizard-step Back or success navigation", () => {
     const callbacks = handlers(paths.warehouse, "onClick").filter(value => value.includes("backToYourWork"));
     expect(callbacks).toHaveLength(3);
-    for (const fn of callbacks) for (const origin of [true, false]) {
-      const navigate = vi.fn(); evaluate(fn, { navigate, backToYourWork: () => origin })();
-      expect(navigate.mock.calls).toEqual(origin ? [] : [[fn.includes("/purchase-cycle") ? "/purchase-cycle" : "/inventory"]]);
+    for (const fn of callbacks) for (const origin of [true, false]) for (const fromInventoryEntry of [true, false]) {
+      const navigate = vi.fn(), back = vi.fn();
+      const backToInventoryEntry = evaluate(declaration(paths.warehouse, "backToInventoryEntry"), {
+        window: { history: { state: { fromInventoryEntry }, length: 2, back } },
+      });
+      evaluate(fn, { navigate, backToYourWork: () => origin, backToInventoryEntry })();
+      expect(back).toHaveBeenCalledTimes(!origin && fromInventoryEntry ? 1 : 0);
+      expect(navigate.mock.calls).toEqual(origin || fromInventoryEntry ? [] : [[fn.includes("/purchase-cycle") ? "/purchase-cycle" : "/inventory"]]);
     }
     const stepBacks = handlers(paths.warehouse, "onClick").filter(value => /setStep\("(?:upload|review|items)"\)/.test(value));
-    expect(stepBacks).toHaveLength(3); for (const fn of stepBacks) expect(fn).not.toContain("backToYourWork");
+    const setStep = vi.fn();
+    for (const fn of stepBacks) evaluate(fn, { setStep })();
+    // Includes the separate Edit invoice button in the item table.
+    expect(setStep.mock.calls).toEqual([["upload"], ["review"], ["review"], ["items"]]);
     expect(handlers(paths.warehouse, "onDone")).toContain('() => navigate("/inventory")');
   });
   it("preserves the senior purchase link's normal href and prevents its default only after an origin return succeeds", () => {

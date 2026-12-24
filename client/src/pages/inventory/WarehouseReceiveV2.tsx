@@ -193,11 +193,21 @@ export default function WarehouseReceiveV2() {
   return <WarehouseReceiveForm key={`${poId}:${invoiceNumberParam}:${orderIdsParam}`} poId={poId} invoiceNumberParam={invoiceNumberParam} purchaseOrderIds={purchaseOrderIds} />;
 }
 
+function backToInventoryEntry() {
+  if (window.history.state?.fromInventoryEntry !== true || window.history.length < 2) return false;
+  window.history.back();
+  return true;
+}
+
 function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { poId: number | null; invoiceNumberParam: string | null; purchaseOrderIds?: number[] }) {
   const { isFromYourWork, backToYourWork, backLabel } = useYourWorkReturn();
   const [, navigate] = useLocation();
   // ── State ──────────────────────────────────────────────────
   const [step, setStep] = useState<Step>("upload");
+  const stepHeader = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    stepHeader.current?.scrollIntoView({ block: "start" });
+  }, [step]);
   const [invoiceFile, setInvoiceFile]   = useState<UploadedFile | null>(null);
   const [goodsFile, setGoodsFile]       = useState<UploadedFile | null>(null);
   const [ocrJobId, setOcrJobId]         = useState<number | null>(null);
@@ -622,7 +632,7 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
   const totalsError = headerError || review.error;
   const conversionMissing = items.some(i => !i.issueUnit?.trim() || !i.purchaseUnit.trim() ||
     !receiptConversionPreview(i.receivedQuantity, Number(i.unitCost), i.conversionFactor));
-  const blockReview = !!headerError || conversionMissing || review.invalid || review.exceeded;
+  const blockReview = !!totalsError || conversionMissing;
   const undecidedCatalogIndexes = items.reduce<number[]>((indexes, item, index) => {
     if (!item.linkedItemId && !item.isNewCatalogItem) indexes.push(index);
     return indexes;
@@ -867,7 +877,7 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
       <p className="font-medium">تعذر تحميل أصناف الاستلام</p>
       <p className="text-sm text-muted-foreground">{poError?.message || "تعذر الاتصال بالسيرفر"}</p>
       <Button variant="outline" onClick={() => void refetchPo()}>إعادة المحاولة</Button>
-      <Button variant="ghost" onClick={() => { if (!backToYourWork()) navigate("/purchase-cycle"); }}>{isFromYourWork ? backLabel : "العودة لدورة الشراء"}</Button>
+      <Button variant="ghost" onClick={() => { if (!backToYourWork() && !backToInventoryEntry()) navigate("/purchase-cycle"); }}>{isFromYourWork ? backLabel : "العودة لدورة الشراء"}</Button>
     </div>
   );
 
@@ -887,7 +897,7 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
           ? `رقم الفاتورة: ${invoiceNumberParam} — تحقق من التوريد، أو ربما اكتمل إدخال الأصناف للمخزون مسبقاً`
           : "تأكد من تأكيد التوريد للمستودع أولاً من تبويب \"توريد للمستودع\""}
       </p>
-      <Button variant="outline" size="sm" onClick={() => { if (!backToYourWork()) navigate("/purchase-cycle"); }}>
+      <Button variant="outline" size="sm" onClick={() => { if (!backToYourWork() && !backToInventoryEntry()) navigate("/purchase-cycle"); }}>
         {isFromYourWork ? backLabel : "العودة لدورة الشراء"}
       </Button>
     </div>
@@ -911,8 +921,8 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
     <div className={cn("mx-auto min-w-0 p-4 pb-24 space-y-4", step === "items" ? "w-full" : "max-w-2xl")} dir="rtl">
 
       {/* ── Header ── */}
-      <div className="flex items-center gap-3">
-        <Button variant="ghost" size="icon" aria-label={isFromYourWork ? backLabel : undefined} onClick={() => { if (!backToYourWork()) navigate("/inventory"); }}>
+      <div ref={stepHeader} className="flex items-center gap-3 scroll-mt-16">
+        <Button variant="ghost" size="icon" aria-label={isFromYourWork ? backLabel : "العودة إلى الصفحة السابقة"} onClick={() => { if (!backToYourWork() && !backToInventoryEntry()) navigate("/inventory"); }}>
           <ArrowRight className="w-5 h-5" />
         </Button>
         <div className="flex-1">
@@ -1379,7 +1389,7 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
             <Button
               className="flex-1 h-12 gap-2"
               onClick={handleSubmit}
-              disabled={receiveMut.isPending || !!totalsError || conversionMissing}
+              disabled={receiveMut.isPending || blockReview}
             >
               {receiveMut.isPending
                 ? <><Loader2 className="w-4 h-4 animate-spin" /> جاري الحفظ...</>
