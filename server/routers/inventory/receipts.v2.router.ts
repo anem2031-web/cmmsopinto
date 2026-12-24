@@ -9,6 +9,7 @@ import { z } from "zod";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { catalogAuditLogs, catalogItems, catalogUnits, catalogSuppliers, catalogSupplierAliases, catalogSupplierItemAliases, catalogSupplierCandidates, warehouseReceipts, warehouses } from "../../../drizzle/schema";
 import { INVALID_CONVERSION_MESSAGE, receiptInOrderUnits } from "../../../shared/receipt-conversion";
+import { purchaseHeaderError, purchaseReceiptError } from "../../../shared/purchase-receipt-totals";
 import { getActiveCatalogUnitCanonicalName } from "../../_core/catalog-unit-governance";
 import { router, inventoryReadProcedure, warehouseProcedure, adminOwnerProcedure } from "../_shared/procedures";
 import { assertReceiptAnalysisAccess, assertStandaloneReceiptActor } from "../../_core/authz/standalone-receipt";
@@ -456,6 +457,10 @@ export const receiptsV2Router = router({
       items:            z.array(receivedItemSchema).min(1, "أضف صنفاً واحداً على الأقل للاستلام").max(500),
     }))
     .mutation(async ({ input, ctx }) => {
+      const totalsError = purchaseReceiptError(input, input.items);
+      if (totalsError) throw new TRPCError({ code: "BAD_REQUEST", message: totalsError });
+      const headerError = purchaseHeaderError(input);
+      if (headerError) throw new TRPCError({ code: "BAD_REQUEST", message: headerError });
       const po = await db.getPurchaseOrderById(input.purchaseOrderId);
       if (!po) throw new TRPCError({ code: "NOT_FOUND", message: "طلب الشراء غير موجود" });
       if (input.invoiceNumber) {
