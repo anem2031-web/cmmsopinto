@@ -7,6 +7,7 @@ import { router } from '../routers/_shared/procedures.ts';
 import { createPurchaseReceiptContextProcedure } from '../routers/inventory/purchaseReceiptContext.procedure.ts';
 import { eligiblePurchaseReceiptItems, getPurchaseReceiptContext, validatePurchaseReceiptSelection, lockAndValidatePurchaseReceiptItems } from '../services/inventory/purchaseReceiptEligibility.ts';
 import { isPOVisible } from '../_core/authz/engine.ts';
+import { receiptDecimalText, receiptFactorDifferences } from '../../shared/receipt-conversion.ts';
 
 const poId = 3600147;
 const wood = { id: 3570419, purchaseOrderId: poId, itemName: 'خشب ماهوجني', status: 'delivered_to_warehouse', supplierInvoiceNumber: '328652', quantity: 5 };
@@ -31,11 +32,59 @@ function database(responses) {
     },
   };
 }
-function api(db) { return router({ warehouseReceiptsV2: router({ purchaseReceiptContext: createPurchaseReceiptContextProcedure(async () => db) }) }); }
+function api(db) { return router({ warehouseReceiptsV2: router({ purchaseReceiptContext: createPurchaseReceiptContextProcedure(async () => db, () => true) }) }); }
 function caller(db, role) {
   const actual = api(db).createCaller({ user: role ? { id: 9090247, role, isActive: 1 } : null });
   return { context: actual.warehouseReceiptsV2.purchaseReceiptContext };
 }
+
+test('conversion review keeps invoice scope, deduplicates, chunks and reads again for the next review', async () => {
+  const rows = Array.from({length:501}, (_,i)=>({...wood,id:i+1,catalogItemId:i+1}));
+  rows.push({...wood,id:502,catalogItemId:1}, {...wood,id:503,catalogItemId:510,supplierInvoiceNumber:'OTHER'});
+  const fixture = [[{id:poId}],rows,[{itemId:502}]];
+  const db = database([...fixture,...fixture]);
+  const queries = [];
+  db.execute = async query => {
+    const statement = dialect.sqlToQuery(query);
+    assert.match(statement.sql,/ROW_NUMBER\(\) OVER/i);
+    assert.match(statement.sql,/r.receivedAt DESC, r.id DESC, l.id DESC/);
+    assert.match(statement.sql,/sourceType = 'receipt'/);
+    assert.match(statement.sql,/r.status IN \('confirmed','approved'\)/);
+    queries.push(statement.params);
+    return [statement.params.includes(1) ? [{catalogItemId:1,purchaseUnit:'كرتون',issueUnit:'قطعة',conversionFactor:queries.length===1?'12.0000':'8.0000'}] : []];
+  };
+  const w=caller(db,'warehouse');
+  for (const factor of [12,8]) {
+    const result=await w.context({purchaseOrderId:poId,invoiceNumber:'328652',reviewAdditionalCatalogIds:[]});
+    assert.equal(result.receiptFactors[0].conversionFactor,factor);
+  }
+  assert.deepEqual(queries.map(ids=>ids.length),[500,1,500,1]);
+  assert.equal(queries.flat().includes(510),false);
+});
+
+test('unit defaults and factor reviews never bypass the original receipt guard',async()=>{
+  const input={purchaseOrderId:poId,includeCatalogUnits:true};
+  const db=database([[{id:poId}],[{...wood,catalogItemId:42}],[],[{id:42,unit:'كرتون'}]]);
+  await assert.rejects(caller(db,'technician').context({...input,reviewAdditionalCatalogIds:[42]}),e=>e.code==='FORBIDDEN');
+  assert.equal(db.calls.length,0);
+  const result=await caller(db,'warehouse').context(input);
+  assert.deepEqual(result.catalogUnits,[{id:42,unit:'كرتون'}]);
+  assert.deepEqual(db.calls[3].where.params,[42]);
+  await assert.rejects(caller(database([[]]),'owner').context({...input,reviewAdditionalCatalogIds:[]}),e=>e.code==='NOT_FOUND');
+  const broken=database([[{id:poId}],[{...wood,catalogItemId:42}],[]]);
+  broken.execute=async()=>{throw Error('read failed')};
+  await assert.rejects(caller(broken,'admin').context({...input,reviewAdditionalCatalogIds:[]}),/read failed/);
+});
+
+test('only differences for the exact catalog item and unit pair identify the affected rows',()=>{
+  const original={linkedItemId:12,purchaseUnit:'كرتون',issueUnit:'قطعة',conversionFactor:12};
+  const changed={...original,conversionFactor:8};
+  const history=[{catalogItemId:12,purchaseUnit:'كرتون',issueUnit:'قطعة',conversionFactor:12}];
+  assert.deepEqual(receiptFactorDifferences([original,changed,{...changed,linkedItemId:13},{...changed,purchaseUnit:'علبة'},
+    {...changed,issueUnit:'كيس'},changed],history),[{index:1,previous:12},{index:5,previous:12}]);
+  assert.deepEqual(receiptFactorDifferences([changed],[]),[]);
+  assert.equal(receiptDecimalText('١٢٫۳۴'),'12.34');
+});
 
 test('448: warehouse opens receipt context while general PO visibility still denies approved', async () => {
   assert.equal(isPOVisible({ role: 'warehouse', userId: 9090247 }, { id: poId, status: 'approved', requestedById: 3390036 }), false);

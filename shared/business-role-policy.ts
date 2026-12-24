@@ -91,7 +91,7 @@ const warehouseQueries = [
   ...paths("inventory", "list books bookPages taxonomy lotSummaries listLots getTransactions issueCostAllocations scanBarcode getItemSummary getPurchaseHistory getLedger previewIssueUnitConversion"),
   ...paths("inventoryCount", "searchCandidates uncountedItems countDiscrepancies"),
   ...paths("warehouseReceipts", "list getById getForPrint getByPO searchInventory"),
-  ...paths("warehouseReceiptsV2", "purchaseReceiptContext checkDuplicate findSimilarItems listV2 getByIdV2 scanBarcode searchInventory"),
+  ...paths("warehouseReceiptsV2", "purchaseReceiptContext checkDuplicate checkSupplierVat findSimilarItems listV2 getByIdV2 scanBarcode searchInventory"),
   ...paths("warehouseReturns", "list search getReturnSources"),
   ...paths("stock", "getTransactions getLowStockItems"), "warehouse.getAvailableCategories",
   ...paths("transfers", "listCards getBatchDetail"),

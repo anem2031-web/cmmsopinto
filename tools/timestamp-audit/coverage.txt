@@ -928,6 +928,7 @@ document query warehouseReceipts.getForPrint
 view query warehouseReceipts.list
 view query warehouseReceipts.searchInventory
 view query warehouseReceiptsV2.checkDuplicate
+view query warehouseReceiptsV2.checkSupplierVat
 view query warehouseReceiptsV2.findSimilarItems
 view query warehouseReceiptsV2.getByIdV2
 view query warehouseReceiptsV2.listV2

@@ -6,6 +6,7 @@ import { router } from "../routers/_shared/procedures";
 const f = vi.hoisted(() => ({
   orders: [] as any[], items: [] as any[], receipts: [] as any[], lines: [] as any[],
   lots: [] as any[], movements: [] as any[], inventory: [] as any[], reads: [] as any[],
+  suppliers: [] as any[], failVatRead: false,
   failLot: false, changeAtLock: false, lotsEnabled: true, tx: null as any,
 }));
 // No environment, connection pool, OCR, network or live DB is loaded.
@@ -42,6 +43,7 @@ vi.mock("../_core/db", () => ({
   updatePurchaseOrder: async (id: number, data: any) => { Object.assign(f.orders.find(order => order.id === id), data); },
   getManagerUsers: async () => [], createAuditLog: async () => 1,
   getInventoryItemById: async (id: number) => f.inventory.find(item => item.id === id),
+  updateInventoryItemV2: async (id: number, patch: any) => Object.assign(f.inventory.find(item => item.id === id), patch),
 }));
 import { receiptsV2Router } from "../routers/inventory/receipts.v2.router";
 const dialect = new MySqlDialect();
@@ -52,6 +54,7 @@ function txFixture() {
     execute: async (query:any) => {
       const statement = dialect.sqlToQuery(query);
       if(statement.sql.includes("SELECT DATABASE()")) return [[{databaseName:"isolated_receipt_fixture"}]];
+      if(statement.sql.includes("SELECT id FROM inventory WHERE id")) return [[{id:statement.params[0]}],[]];
       // Optional emergency tables are absent in this ordinary receipt fixture.
       if (statement.sql.includes("information_schema.TABLES")) return [[], []];
       if (/SELECT id FROM purchase_order_items/.test(statement.sql) && statement.sql.includes("reviewRole=")) {
@@ -65,6 +68,12 @@ function txFixture() {
         where:(sql:any)=>{ read.params=dialect.sqlToQuery(sql).params; return q; },
         for:()=>{read.locked=true; if(f.changeAtLock && keys.includes('purchaseOrderId')) f.items[1].supplierInvoiceNumber='CHANGED-AFTER-READ'; return q;},
         then:(resolve:any,reject:any)=>Promise.resolve().then(()=>{
+          if (keys.includes("taxNumber")) {
+            if (f.failVatRead) throw Error("VAT lookup unavailable");
+            const pattern = new RegExp(read.params.at(-1));
+            return f.suppliers.filter(s => s.id === read.params[0] || pattern.test((s.taxNumber ?? "").trim()));
+          }
+          if (keys.includes("confirmationCount")) return [];
           if (keys.includes("poNumber")) return f.orders.filter(order=>read.params.includes(order.id));
           if (keys.includes("itemId")) return f.lines.filter(line=>f.receipts.some(receipt=>receipt.status==='confirmed' && receipt.id===line.receiptId)).map(line=>({itemId:line.purchaseOrderItemId}));
           if (keys.includes("purchaseOrderId")) return f.items.filter(item=> read.locked
@@ -87,9 +96,66 @@ const input=()=>({purchaseOrderId:1,purchaseOrderIds:[1,2],sourceInvoiceNumber:'
   vendorTaxNumber:"310000000000003", invoiceDate:"2026-12-24", subtotal:2,taxAmount:0.30,grandTotal:2.30,
   items:[11,22].map(id=>({purchaseOrderItemId:id,linkedItemId:100,itemName:`item-${id}`,receivedQuantity:1,purchaseUnit:'قطعة',issueUnit:'قطعة',conversionFactor:1,unitCost:'1',taxRate:15,taxAmount:'0.15',lineTotal:'1.15'}))});
 beforeEach(()=>{
+  f.suppliers=[];f.failVatRead=false;
   f.orders=[{id:1,poNumber:'PR-A',status:'received'},{id:2,poNumber:'PR-B',status:'received'}];
   f.items=[{id:11,purchaseOrderId:1,status:'delivered_to_warehouse',supplierInvoiceNumber:'SAME-INVOICE',catalogItemId:100,unit:'قطعة',quantity:1},{id:22,purchaseOrderId:2,status:'delivered_to_warehouse',supplierInvoiceNumber:'SAME-INVOICE',catalogItemId:100,unit:'قطعة',quantity:1}];
   f.receipts=[];f.lines=[];f.lots=[];f.movements=[];f.inventory=[];f.reads=[];f.failLot=false;f.changeAtLock=false;f.lotsEnabled=true;f.tx=txFixture();
+});
+describe("purchase supplier VAT in receipt review and at write time", () => {
+  const vat = { vendorTaxNumber:"310000000000003" };
+  const selected = { ...vat, catalogSupplierId:7 };
+  const supplier = {id:7, nameAr:"UAT supplier", nameEn:"UAT supplier", taxNumber:vat.vendorTaxNumber, isActive:1};
+  const stored = () => ({...input(),...selected,isNewSupplier:false});
+  it.each(["warehouse","admin","owner"])("allows %s to review a unique match without counting itself",async role=>{
+    f.suppliers=[supplier,{...supplier,id:8,taxNumber:"320000000000003"}];
+    expect(await caller(role).warehouseReceiptsV2.checkSupplierVat(selected)).toEqual({error:null});
+    await caller(role).warehouseReceiptsV2.receiveFromPurchaseV2(stored());
+    expect(f.receipts[0]).toMatchObject(selected);
+    expect(f.reads.filter(r=>r.keys.includes("taxNumber"))).toHaveLength(2);
+  });
+  it.each(["delegate","accountant","senior_management","technician","food_warehouse_manager","food_warehouse_assistant"])("denies %s before supplier lookup",async role=>{
+    await expect(caller(role).warehouseReceiptsV2.checkSupplierVat(vat)).rejects.toMatchObject({code:"FORBIDDEN"});
+    expect(f.reads).toHaveLength(0);
+  });
+  it("rejects inactive actors and malformed numbers before lookup",async()=>{
+    await expect(caller("warehouse",0).warehouseReceiptsV2.checkSupplierVat(vat)).rejects.toMatchObject({code:"FORBIDDEN"});
+    await expect(caller().warehouseReceiptsV2.checkSupplierVat({vendorTaxNumber:"123"})).rejects.toMatchObject({code:"BAD_REQUEST"});
+    expect(f.reads).toHaveLength(0);
+  });
+  it("prevents a new supplier from using an inactive record's VAT",async()=>{
+    f.suppliers=[{...supplier,isActive:0}];
+    expect((await caller().warehouseReceiptsV2.checkSupplierVat(vat)).error).toContain("غير نشط");
+    await expect(caller().warehouseReceiptsV2.receiveFromPurchaseV2(input())).rejects.toThrow("UAT supplier");
+    expect(f.receipts).toHaveLength(0);
+  });
+  it("checks again on write, returns all duplicate names beyond suggestions, and rechecks after correction",async()=>{
+    const api=caller().warehouseReceiptsV2;
+    f.suppliers=[supplier];
+    expect((await api.checkSupplierVat(selected)).error).toBeNull();
+    f.suppliers.push(...Array.from({length:7},(_,i)=>({...supplier,id:10+i,nameAr:"duplicate-"+i,isActive:i%2,taxNumber:" ٣1۰000000000003 "})));
+    const result=await api.checkSupplierVat(selected);
+    expect(result.error).toContain("UAT supplier");
+    expect(result.error).toContain("duplicate-6");
+    expect(result.error).toContain("غير نشط");
+    await expect(api.receiveFromPurchaseV2(stored())).rejects.toThrow("duplicate-6");
+    expect(f.receipts).toHaveLength(0);
+    expect(f.movements).toHaveLength(0);
+    f.suppliers=[supplier];
+    expect((await api.checkSupplierVat(selected)).error).toBeNull();
+    expect(f.reads.filter(r=>r.keys.includes("taxNumber"))).toHaveLength(4);
+  });
+  it.each([null,{taxNumber:null},{taxNumber:"000"},{taxNumber:"320000000000003"},{isActive:0}])("blocks missing, invalid, changed or disabled supplier %j",async patch=>{
+    f.suppliers=patch ? [{...supplier,...patch}]:[];
+    expect((await caller().warehouseReceiptsV2.checkSupplierVat(selected)).error).toBeTruthy();
+    await expect(caller().warehouseReceiptsV2.receiveFromPurchaseV2(stored())).rejects.toMatchObject({code:"BAD_REQUEST"});
+    expect(f.receipts).toHaveLength(0);
+  });
+  it("does not interpret a failed supplier query as a free number",async()=>{
+    f.failVatRead=true;
+    await expect(caller().warehouseReceiptsV2.checkSupplierVat(vat)).rejects.toThrow("VAT lookup unavailable");
+    await expect(caller().warehouseReceiptsV2.receiveFromPurchaseV2(input())).rejects.toThrow("VAT lookup unavailable");
+    expect(f.receipts).toHaveLength(0);
+  });
 });
 describe("purchase invoice arithmetic", () => {
   it.each([["15.234","15.23"],["15.235","15.24"],["١٥٫٢٣٥","15.24"],["1.005","1.01"],["0","0.00"],["9.999","10.00"],["-1",null],["",null]])("normalizes item VAT %s once", (value, expected) => {
@@ -125,6 +191,22 @@ describe("purchase invoice arithmetic", () => {
   });
 });
 describe('real grouped receipt writer on disposable transactional data',()=>{
+  it("posts only the new pack's eight pieces without reconverting the older lot", async () => {
+    f.inventory.push({id:77,warehouseId:1,linkedItemId:100,unit:"قطعة",issueUnit:"قطعة",purchaseUnit:"كرتون",conversionFactor:"12",quantity:30,averageCost:"1",internalCode:"A"});
+    f.lots.push({inventoryId:77,conversionFactor:12,remainingQuantity:30});
+    f.items[0].unit="كرتون";
+    const data=input();
+    await caller().warehouseReceiptsV2.receiveFromPurchaseV2({
+      ...data,purchaseOrderIds:undefined,sourceInvoiceNumber:undefined,subtotal:1,taxAmount:0.15,grandTotal:1.15,
+      items:[{...data.items[0],inventoryId:77,purchaseUnit:"كرتون",conversionFactor:8}],
+    });
+    expect(f.lots).toHaveLength(2);
+    expect(f.lots[0]).toEqual({inventoryId:77,conversionFactor:12,remainingQuantity:30});
+    expect(f.lots[1]).toMatchObject({inventoryId:77,issueQuantity:8,conversionFactor:8});
+    expect(f.movements).toHaveLength(1);
+    expect(f.movements[0]).toMatchObject({inventoryId:77,quantity:8});
+    expect(f.inventory[0].conversionFactor).toBe("12");
+  });
   it.each(["000000000000000", "31000000000003", "3100000000000003", "210000000000003", "310000000000002", "31a000000000003"])("rejects malformed supplier VAT %s before any reads", async vendorTaxNumber => {
     await expect(caller().warehouseReceiptsV2.receiveFromPurchaseV2({...input(),vendorTaxNumber}))
       .rejects.toMatchObject({code:"BAD_REQUEST", message:expect.stringContaining("15 رقمًا")});

@@ -7,9 +7,10 @@ import { receiptHeaders } from "../../_core/db/receipt-line-suppliers";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { catalogAuditLogs, catalogItems, catalogUnits, catalogSuppliers, catalogSupplierAliases, catalogSupplierItemAliases, catalogSupplierCandidates, warehouseReceipts, warehouses } from "../../../drizzle/schema";
+import { catalogAuditLogs, catalogItems, catalogUnits, catalogSupplierAliases, catalogSupplierItemAliases, catalogSupplierCandidates, warehouseReceipts, warehouses } from "../../../drizzle/schema";
 import { INVALID_CONVERSION_MESSAGE, receiptInOrderUnits } from "../../../shared/receipt-conversion";
-import { normalizeSupplierVat, purchaseHeaderError, purchaseReceiptError } from "../../../shared/purchase-receipt-totals";
+import { normalizeSupplierVat, purchaseHeaderError, purchaseReceiptError, validSupplierVat } from "../../../shared/purchase-receipt-totals";
+import { reviewPurchaseSupplier } from "../../services/inventory/purchaseReceiptSupplier";
 import { getActiveCatalogUnitCanonicalName } from "../../_core/catalog-unit-governance";
 import { router, inventoryReadProcedure, warehouseProcedure, adminOwnerProcedure } from "../_shared/procedures";
 import { assertReceiptAnalysisAccess, assertStandaloneReceiptActor } from "../../_core/authz/standalone-receipt";
@@ -72,7 +73,7 @@ const receivedItemSchema = z.object({
 
 export const receiptsV2Router = router({
 
-  purchaseReceiptContext: createPurchaseReceiptContextProcedure(db.getDb),
+  purchaseReceiptContext: createPurchaseReceiptContextProcedure(db.getDb, isInventoryLotsEnabled),
 
   analyzeInvoice: warehouseProcedure
     .input(z.object({
@@ -182,6 +183,18 @@ export const receiptsV2Router = router({
     .query(async ({ input }) => {
       const duplicate = await db.checkDuplicateInvoice(input);
       return { isDuplicate: !!duplicate, existingReceipt: duplicate };
+    }),
+
+  checkSupplierVat: warehouseProcedure
+    .input(z.object({
+      vendorTaxNumber: z.string().max(50).transform(normalizeSupplierVat).refine(validSupplierVat),
+      catalogSupplierId: z.number().int().positive().optional(),
+    }))
+    .query(async ({ input }) => {
+      const reader = await db.getDb();
+      if (!reader) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر التحقق من الرقم الضريبي" });
+      const { error } = await reviewPurchaseSupplier(reader, input.vendorTaxNumber, input.catalogSupplierId);
+      return { error };
     }),
 
   findSimilarItems: warehouseProcedure
@@ -441,7 +454,7 @@ export const receiptsV2Router = router({
       vendorNameEn:     z.string().optional(),
       vendorTaxNumber:  z.string().transform(normalizeSupplierVat).optional(),
       // 2B-2: إما مورد Master موجود أو "مورد جديد" يتحول إلى Candidate.
-      catalogSupplierId: z.number().optional(),
+      catalogSupplierId: z.number().int().positive().optional(),
       isNewSupplier:     z.boolean().default(false),
       invoiceNumber:    z.string().optional(),
       invoiceDate:      z.string().optional(),
@@ -490,19 +503,6 @@ export const receiptsV2Router = router({
       }
       if (input.isNewSupplier && !input.vendorName?.trim()) {
         throw new TRPCError({ code: "BAD_REQUEST", message: "اسم المورد مطلوب عند تحديد مورد جديد" });
-      }
-
-      let selectedCatalogSupplier: any = null;
-      if (input.catalogSupplierId) {
-        const coreDb = await db.getDb();
-        if (!coreDb) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر الاتصال بقاعدة البيانات" });
-        const supplierRows = await coreDb.select().from(catalogSuppliers)
-          .where(and(eq(catalogSuppliers.id, input.catalogSupplierId), eq(catalogSuppliers.isActive, true)))
-          .limit(1);
-        selectedCatalogSupplier = supplierRows[0];
-        if (!selectedCatalogSupplier) {
-          throw new TRPCError({ code: "BAD_REQUEST", message: "المورد المركزي المختار غير موجود أو غير نشط" });
-        }
       }
 
       // ── حاجز أمان: نمنع كتابة أي بيانات على بند لا ينتمي فعلاً لهذا الطلب
@@ -577,6 +577,9 @@ export const receiptsV2Router = router({
         // Finance and receiving serialize at the same bundle root before touching PO items.
         await lockEmergencyBundleRootsForItems(tx, linkedItemIds);
         await lockAndValidatePurchaseReceiptItems(tx, input.purchaseOrderId, input.items, input.purchaseOrderIds, input.sourceInvoiceNumber);
+        const { selected: selectedCatalogSupplier, error: supplierError } =
+          await reviewPurchaseSupplier(tx, input.vendorTaxNumber ?? "", input.catalogSupplierId);
+        if (supplierError) throw new TRPCError({ code: "BAD_REQUEST", message: supplierError });
         await assertSpecificationReceiptTracking(tx, linkedItemIds, lotsEnabled);
         if (!lotsEnabled && (await emergencyItemIds(tx, linkedItemIds)).size) {
           throw new TRPCError({ code: "PRECONDITION_FAILED", message: "يجب تفعيل تتبع دفعات المخزون لاستلام مشتريات الطوارئ" });

@@ -1,8 +1,9 @@
 import { useYourWorkReturn } from "@/hooks/useYourWorkReturn";
 import { printInventoryLabels } from "@/lib/printInventoryLabels";
-import { INVALID_CONVERSION_MESSAGE, receiptConversionPreview } from "@shared/receipt-conversion";
+import { INVALID_CONVERSION_MESSAGE, receiptConversionPreview, receiptDecimalText, receiptFactorDifferences } from "@shared/receipt-conversion";
+import { AlertDialog, AlertDialogContent, AlertDialogTitle, AlertDialogDescription, AlertDialogCancel, AlertDialogAction } from "@/components/ui/alert-dialog";
 import { lineWithVat, normalizeSupplierVat, purchaseHeaderError, purchaseLineTotals, purchaseReceiptReview, roundItemVat, suggestedInvoiceAmounts, validSupplierVat } from "@shared/purchase-receipt-totals";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import QRCode from "qrcode";
 import { trpc } from "@/lib/trpc";
 import { useLocation, useSearch } from "wouter";
@@ -37,6 +38,7 @@ interface ReceiveItem {
   receivedQuantity:     number;
   purchaseUnit:         string;
   issueUnit?:           string;
+  catalogUnit?:         string | null;
   conversionFactor:     number;
   unitCost:             string;
   expectedUnitCost?:    string;
@@ -158,6 +160,7 @@ const createManualItemsFromPoCandidates = (candidates: any[]): ReceiveItem[] =>
     return {
       purchaseOrderItemId:  i.id,
       linkedItemId:         i.catalogItemId || undefined,
+      catalogUnit:          i.catalogUnit,
       catalogLinkSource:    i.catalogItemId ? "po" : undefined,
       isNewCatalogItem:     false,
       itemName:             i.itemName,
@@ -240,16 +243,51 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
   // قرار الكتالوج داخل البطاقات نفسها حتى يعرف المستخدم السطر المقصود
   // عند وجود فاتورة متعددة الأصناف.
   const [showCatalogDecisionErrors, setShowCatalogDecisionErrors] = useState(false);
+  const [checkingFactors, setCheckingFactors] = useState(false);
+  const [factorReview, setFactorReview] = useState<{
+    snapshot: ReceiveItem[]; differences: ReturnType<typeof receiptFactorDifferences>;
+  } | null>(null);
+  const focusFactor = useRef<number | null>(null);
+  const [highlightedFactor, setHighlightedFactor] = useState<number | null>(null);
+  const activeReview = useRef<ReceiveItem[] | null>(null);
+  useEffect(() => {
+    activeReview.current = step === "items" ? items : null;
+    return () => { activeReview.current = null; };
+  }, [items, step]);
 
   // ── Queries ────────────────────────────────────────────────
   const { data: po, isLoading: isPoLoading, isError: isPoError, error: poError, refetch: refetchPo } =
     trpc.warehouseReceiptsV2.purchaseReceiptContext.useQuery(
-      { purchaseOrderId: poId!, invoiceNumber: invoiceNumberParam || undefined, purchaseOrderIds },
+      { purchaseOrderId: poId!, invoiceNumber: invoiceNumberParam || undefined, purchaseOrderIds, includeCatalogUnits: true },
       { enabled: Number.isInteger(poId) && Number(poId) > 0, retry: false, refetchOnWindowFocus: false },
     );
 
   const units = trpc.catalog.units.list.useQuery(undefined, { enabled: step === "items" });
-  const issueUnits = (units.data ?? []).filter(u => Number(u.isActive ?? 1) !== 0).map(u => u.nameAr);
+  const { issueUnits, unitNames } = useMemo(() => {
+    const names = new Map<string, string>();
+    const active = (units.data ?? []).filter(u => Number(u.isActive ?? 1) !== 0);
+    for (const unit of active) {
+      for (const name of [unit.nameAr, unit.nameEn]) {
+        if (name) names.set(name.trim().toLowerCase(), unit.nameAr);
+      }
+    }
+    return { issueUnits: active.map(u => u.nameAr), unitNames: names };
+  }, [units.data]);
+  useEffect(() => {
+    if (step !== "items" || !unitNames.size || !items.some(i => i.issueUnit === undefined)) return;
+    setItems(current => {
+      let changed = false;
+      const result = current.map(item => {
+        if (item.issueUnit !== undefined) return item;
+        const purchase = item.purchaseUnit.trim().toLowerCase();
+        const issueUnit = unitNames.get(item.catalogUnit?.trim().toLowerCase() || purchase);
+        if (!issueUnit) return item;
+        changed = true;
+        return { ...item, issueUnit, conversionFactor: issueUnit === unitNames.get(purchase) ? 1 : 0 };
+      });
+      return changed ? result : current;
+    });
+  }, [step, unitNames, items]);
   const supplierSearchName = (invoiceData.vendorName || invoiceData.vendorNameEn || "").trim();
   const { data: supplierMatches = [], isFetching: isMatchingSuppliers } = trpc.catalog.suppliers.match.useQuery(
     {
@@ -258,16 +296,39 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
       limit: 5,
     },
     {
-      enabled: step === "review" && !isNewSupplier && (supplierSearchName.length >= 2 || !!invoiceData.vendorTaxNumber?.trim()),
+      enabled: step === "review" && !selectedSupplier && !isNewSupplier && (supplierSearchName.length >= 2 || !!invoiceData.vendorTaxNumber?.trim()),
+      staleTime: 0,
     },
   );
+  const supplierVat = normalizeSupplierVat(invoiceData.vendorTaxNumber ?? "");
+  const checkVat = step === "review" && validSupplierVat(supplierVat);
+  const vatCheck = trpc.warehouseReceiptsV2.checkSupplierVat.useQuery(
+    { vendorTaxNumber: supplierVat, catalogSupplierId: selectedSupplier?.id },
+    { enabled: checkVat, staleTime: 0, retry: false },
+  );
+  const supplierError = selectedSupplier && !validSupplierVat(supplierVat)
+    ? "الرقم الضريبي للمورد مفقود أو غير صحيح. صحّحه في الكتالوج ضمن الموردين، ثم أعد اختيار المورد."
+    : checkVat && !vatCheck.isFetching
+      ? vatCheck.isError || !vatCheck.data || vatCheck.isPaused || vatCheck.isPlaceholderData
+        ? "تعذّر التحقق من الرقم الضريبي للمورد. أعد المحاولة."
+        : vatCheck.data.error
+      : null;
+  const checkingVat = checkVat && vatCheck.isFetching;
+  // Matching invoice lines can finish after the user has changed supplier.
+  const currentInvoice = useRef<InvoiceData | null>(null);
+  useEffect(() => {
+    currentInvoice.current = step === "review" && !checkingVat && !supplierError && (selectedSupplier || isNewSupplier)
+      ? invoiceData : null;
+    return () => { currentInvoice.current = null; };
+  }, [invoiceData, step, selectedSupplier, isNewSupplier, checkingVat, supplierError]);
 
   // تحميل بنود الطلب المرشّحة للربط (بحالة "توريد للمستودع" ونفس رقم الفاتورة)
   // — لا تُعرض كأصناف جاهزة، فقط قائمة نربط بها أصناف الفاتورة الحقيقية لاحقاً.
   useEffect(() => {
     if (!initialized && (po as any)?.items) {
       // Server scopes by PO/invoice and excludes confirmed receipt items.
-      setPoCandidates(po!.items);
+      const catalog = new Map<number, string | null>((po.catalogUnits ?? []).map((row: any) => [row.id, row.unit]));
+      setPoCandidates(po.items.map((row: any) => ({ ...row, catalogUnit: catalog.get(row.catalogItemId) })));
       setInitialized(true);
     }
   }, [po, initialized, invoiceNumberParam]);
@@ -377,6 +438,7 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
               purchaseOrderItemId: suggested?.id || 0,
               // 2B-1 + 2B-3: إذا كان بند الطلب من الكتالوج فهويته أقوى من أي مطابقة نصية.
               linkedItemId:        suggested?.catalogItemId || undefined,
+              catalogUnit:         suggested?.catalogUnit,
               catalogLinkSource:   suggested?.catalogItemId ? "po" : undefined,
               supplierItemCode:    ocrItem.supplierItemCode || undefined,
               isNewCatalogItem:     false,
@@ -486,6 +548,11 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
     setItems(prev => prev.map((item, idx) => {
       if (idx !== index) return item;
       const updated = { ...item, ...patch, manuallyEdited: "expanded" in patch ? item.manuallyEdited : true };
+      if (updated.linkedItemId !== item.linkedItemId) {
+        updated.catalogUnit = patch.catalogUnit;
+        updated.issueUnit = undefined;
+        updated.conversionFactor = 0;
+      }
       // Keep OCR differences visible until a financial field is edited.
       if ("unitCost" in patch || "receivedQuantity" in patch || "taxRate" in patch) {
         const totals = purchaseLineTotals(updated);
@@ -545,6 +612,10 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
           ...current,
           catalogMatches: matches,
           linkedItemId: autoId || undefined,
+          ...(autoId !== current.linkedItemId ? {
+            catalogUnit: matches.find(m => m.catalogItemId === autoId)?.unit,
+            issueUnit: undefined, conversionFactor: 0,
+          } : {}),
           catalogLinkSource: autoId ? "supplier_memory" : undefined,
         };
       }));
@@ -639,8 +710,8 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
   }, []);
   const undecidedCatalogIndexSet = new Set(undecidedCatalogIndexes);
 
-  const handleItemsNext = () => {
-    if (blockReview) return;
+  const handleItemsNext = async () => {
+    if (blockReview || checkingFactors) return;
     if (undecidedCatalogIndexes.length > 0) {
       setShowCatalogDecisionErrors(true);
       const firstIndex = undecidedCatalogIndexes[0];
@@ -665,6 +736,35 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
     }
 
     setShowCatalogDecisionErrors(false);
+    if (items.some(i => i.linkedItemId)) {
+      setCheckingFactors(true);
+      try {
+        const inherited = new Set(poCandidates.map(row => row.catalogItemId));
+        const reviewAdditionalCatalogIds = Array.from(new Set(items.flatMap(i =>
+          i.linkedItemId && !inherited.has(i.linkedItemId) ? [i.linkedItemId] : [])));
+        const fresh = await trpcUtils.warehouseReceiptsV2.purchaseReceiptContext.fetch({
+          purchaseOrderId: poId!, invoiceNumber: invoiceNumberParam || undefined, purchaseOrderIds,
+          reviewAdditionalCatalogIds,
+        }, { staleTime: 0, retry: false });
+        if (activeReview.current !== items) return;
+        const eligible = new Set(fresh.items.map((i: any) => i.id));
+        if (!eligible.size || items.some(i => i.purchaseOrderItemId && !eligible.has(i.purchaseOrderItemId))) {
+          toast.error("تغيرت الأصناف المتاحة للاستلام. حدّث الصفحة وراجع الفاتورة.");
+          return;
+        }
+        if (!Array.isArray(fresh.receiptFactors)) throw new Error("Missing receipt history");
+        const differences = receiptFactorDifferences(items, fresh.receiptFactors);
+        if (differences.length) {
+          setFactorReview({ snapshot: items, differences });
+          return;
+        }
+      } catch {
+        toast.error("تعذر التحقق من معاملات التحويل السابقة. أعد المحاولة.");
+        return;
+      } finally {
+        setCheckingFactors(false);
+      }
+    }
     setStep('confirm');
   };
 
@@ -692,7 +792,7 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
   };
 
   const handleReviewNext = async () => {
-    if (headerError) return;
+    if (headerError || supplierError || checkingVat) return;
     if (isNewSupplier) {
       if (!invoiceData.vendorName?.trim()) {
         toast.error("اكتب اسم المورد قبل تحديد أنه مورد جديد");
@@ -736,6 +836,7 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
           console.info("[CatalogItemMatch] Reused review-session match cache");
         }
         const result = await matchPromise;
+        if (currentInvoice.current !== invoiceData) return;
 
         let autoSelected = 0;
         let conflicts = 0;
@@ -752,6 +853,7 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
               ...next[targetIndex],
               catalogMatches: matches,
               linkedItemId: autoId || next[targetIndex].linkedItemId,
+              ...(autoId ? { catalogUnit: matches.find(m => m.catalogItemId === autoId)?.unit, issueUnit: undefined, conversionFactor: 0 } : {}),
               catalogLinkSource: autoId ? "supplier_memory" : next[targetIndex].catalogLinkSource,
             };
           });
@@ -771,7 +873,7 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
       }
     }
 
-    setStep("items");
+    if (currentInvoice.current === invoiceData) setStep("items");
   };
 
   const handleSubmit = () => {
@@ -1089,6 +1191,8 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
                 <Field label="اسم المورد">
                   <Input
                     value={invoiceData.vendorName || ""}
+                    readOnly={!!selectedSupplier}
+                    className="read-only:bg-muted"
                     onChange={e => {
                       setInvoiceData(p => ({ ...p, vendorName: e.target.value }));
                       setSelectedSupplier(null);
@@ -1099,14 +1203,14 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
                 <Field label="الرقم الضريبي">
                   <Input
                     aria-label="الرقم الضريبي" inputMode="numeric"
-                    aria-invalid={!!invoiceData.vendorTaxNumber && !validSupplierVat(invoiceData.vendorTaxNumber)}
+                    readOnly={!!selectedSupplier}
+                    aria-invalid={!!supplierError || (!!invoiceData.vendorTaxNumber && !validSupplierVat(supplierVat))}
                     value={invoiceData.vendorTaxNumber || ""}
                     onChange={e => {
                       const vendorTaxNumber = normalizeSupplierVat(e.target.value);
                       setInvoiceData(p => ({ ...p, vendorTaxNumber }));
-                      if (selectedSupplier?.taxNumber) setSelectedSupplier(null);
                     }}
-                    placeholder="3xxxxxxxxxxxxx3" dir="ltr" className="font-mono"
+                    placeholder={selectedSupplier ? "" : "3xxxxxxxxxxxxx3"} dir="ltr" className="font-mono read-only:bg-muted"
                   />
                 </Field>
 
@@ -1119,23 +1223,23 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
                         <Building2 className="w-4 h-4" /> تحديد المورد المركزي
                       </p>
                       <p className="text-xs text-muted-foreground mt-0.5">
-                        ابحث بالاسم أو الرقم الضريبي، ثم اختر المورد لتعبئة بياناته المعتمدة.
+                        {selectedSupplier ? "تُعدّل بيانات المورد المسجّل من الكتالوج ضمن الموردين." : "ابحث بالاسم أو الرقم الضريبي، ثم اختر المورد لتعبئة بياناته المعتمدة."}
                       </p>
                     </div>
                     {isMatchingSuppliers && <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" />}
                   </div>
 
                   {selectedSupplier && !isNewSupplier && (
-                    <div className="flex items-center justify-between gap-2 rounded-md border border-green-200 bg-green-50 p-2.5">
+                    <div className="flex items-center justify-between gap-2 rounded-md border bg-background p-2.5">
                       <div className="min-w-0">
-                        <p className="text-sm font-medium text-green-800 truncate">{selectedSupplier.nameAr}</p>
-                        <p className="text-xs text-green-700">تم تأكيد المورد المركزي · تطابق {selectedSupplier.score}%</p>
+                        <p className="text-sm font-medium truncate">{selectedSupplier.nameAr}</p>
+                        <p className="text-xs text-muted-foreground">المورد المختار · رقم السجل {selectedSupplier.id}</p>
                       </div>
                       <Button size="sm" variant="outline" onClick={() => setSelectedSupplier(null)}>تغيير</Button>
                     </div>
                   )}
 
-                  {!selectedSupplier && !isNewSupplier && supplierSearchName.length >= 2 && (
+                  {!selectedSupplier && !isNewSupplier && (supplierSearchName.length >= 2 || validSupplierVat(supplierVat)) && (
                     <div className="space-y-1.5">
                       <p className="text-xs text-muted-foreground flex items-center gap-1">
                         <Search className="w-3.5 h-3.5" /> الموردون الأقرب
@@ -1178,7 +1282,7 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
                     </div>
                   )}
 
-                  <label className="flex items-center gap-2 cursor-pointer rounded-md border p-2.5 bg-background">
+                  {!selectedSupplier && <label className="flex items-center gap-2 cursor-pointer rounded-md border p-2.5 bg-background">
                     <Checkbox
                       checked={isNewSupplier}
                       onCheckedChange={(checked) => {
@@ -1191,11 +1295,18 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
                       <p className="text-sm font-medium">مورد جديد</p>
                       <p className="text-xs text-muted-foreground">يستمر الاستلام طبيعيًا ويرسل المورد للمراجعة في الكتالوج.</p>
                     </div>
-                  </label>
+                  </label>}
 
                   {isNewSupplier && (
                     <div className="text-xs rounded-md border border-amber-200 bg-amber-50 text-amber-800 p-2.5">
-                      سيتم إنشاء Supplier Candidate بعد تأكيد الاستلام، ولن يتوقف المخزون بانتظار اعتماده.
+                      أدخل اسم المورد الكامل ورقمه الضريبي. يُرسل المورد لمراجعة الكتالوج بعد تأكيد الاستلام.
+                    </div>
+                  )}
+                  {checkingVat && <p role="status" className="text-sm">جارٍ التحقق من الرقم الضريبي…</p>}
+                  {supplierError && (
+                    <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800 break-words">
+                      {supplierError}
+                      {checkVat && <Button type="button" size="sm" variant="outline" className="ms-2" onClick={() => void vatCheck.refetch()}>إعادة التحقق</Button>}
                     </div>
                   )}
                 </div>
@@ -1227,7 +1338,7 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
                   </Field>
                 ))}
               </div>
-              {headerError && <p role="status" className="text-sm text-amber-800">{headerError}</p>}
+              {!supplierError && headerError && <p role="status" className="text-sm text-amber-800">{headerError}</p>}
             </CardContent>
           </Card>
 
@@ -1237,7 +1348,7 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
             </Button>
             <Button
               className="flex-1"
-              disabled={!!headerError || itemMatchMut.isPending || (manualEntrySelected && (isPoLoading || !initialized || !manualItemsInitialized))}
+              disabled={!!headerError || !!supplierError || checkingVat || itemMatchMut.isPending || (manualEntrySelected && (isPoLoading || !initialized || !manualItemsInitialized))}
               onClick={handleReviewNext}
             >
               {itemMatchMut.isPending ? (
@@ -1299,6 +1410,7 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
                 {items.map((item, index) => (
                   <ReceiveItemCard
                     issueUnits={issueUnits}
+                    purchaseUnitName={unitNames.get(item.purchaseUnit.trim().toLowerCase()) ?? item.purchaseUnit.trim()}
                     adjustment={review.adjustments[index]}
                     exceeded={review.exceeded}
                     key={index}
@@ -1306,7 +1418,11 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
                     index={index}
                     poCandidates={poCandidates}
                     linkedElsewhereIds={new Set(items.filter((_, i) => i !== index).map(i => i.purchaseOrderItemId).filter(Boolean))}
-                    onUpdate={(patch) => updateItem(index, patch)}
+                    highlightFactor={highlightedFactor === index}
+                    onUpdate={(patch) => {
+                      if (patch.conversionFactor !== undefined) setHighlightedFactor(null);
+                      updateItem(index, patch);
+                    }}
                     onSupplierItemCodeChange={(value) => handleSupplierItemCodeChange(index, value)}
                     isSkuMatching={skuMatchingIndex === index}
                     catalogDecisionError={showCatalogDecisionErrors && undecidedCatalogIndexSet.has(index)}
@@ -1328,10 +1444,48 @@ function WarehouseReceiveForm({ poId, invoiceNumberParam, purchaseOrderIds }: { 
             <Button variant="outline" className="flex-1 bg-white text-slate-900 hover:bg-slate-100 lg:flex-none" onClick={() => setStep("review")}>
               <ArrowRight className="w-4 h-4 ml-1" /> رجوع
             </Button>
-            <Button className="flex-1 lg:flex-none" disabled={blockReview} onClick={handleItemsNext}>
-              التالي: تأكيد الاستلام
+            <Button className="flex-1 lg:flex-none" disabled={blockReview || checkingFactors} onClick={handleItemsNext}>
+              {checkingFactors ? "جارٍ التحقق من التحويل…" : "التالي: تأكيد الاستلام"}
             </Button>
           </div>
+          {factorReview?.snapshot === items && (
+            <AlertDialog open onOpenChange={open => { if (!open) setFactorReview(null); }}>
+              <AlertDialogContent dir="rtl" onCloseAutoFocus={event => {
+                const index = focusFactor.current;
+                focusFactor.current = null;
+                if (index == null) return;
+                event.preventDefault();
+                const input = document.getElementById(`receipt-factor-${index}`) as HTMLInputElement | null;
+                input?.scrollIntoView({ block: "center", inline: "center" });
+                input?.focus({ preventScroll: true });
+                input?.select();
+              }}>
+                <AlertDialogTitle>اختلاف معامل التحويل</AlertDialogTitle>
+                <AlertDialogDescription>
+                  هل تؤكد اختلاف محتوى العبوة عن آخر استلام؟ ينطبق المعامل الجديد على هذه الدفعة فقط.
+                </AlertDialogDescription>
+                <ul className="max-h-[45vh] space-y-2 overflow-y-auto">
+                  {factorReview.differences.map(({ index, previous }) => {
+                    const row = items[index];
+                    return <li key={index} className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+                      <strong>الصف {index + 1} · {row.itemName}</strong>
+                      <p>لكل {row.purchaseUnit}، السابق <bdi>{previous}</bdi> {row.issueUnit}، الجديد <bdi>{row.conversionFactor}</bdi> {row.issueUnit}</p>
+                      <AlertDialogCancel className="mt-2" onClick={() => {
+                        focusFactor.current = index;
+                        setHighlightedFactor(index);
+                      }}>العودة للتعديل{factorReview.differences.length > 1 ? ` · الصف ${index + 1}` : ""}</AlertDialogCancel>
+                    </li>;
+                  })}
+                </ul>
+                <AlertDialogAction onClick={() => {
+                  if (!blockReview && activeReview.current === items) {
+                    setHighlightedFactor(null);
+                    setStep("confirm");
+                  }
+                }}>{factorReview.differences.length > 1 ? "تأكيد جميع الاختلافات" : "تأكيد الاختلاف"}</AlertDialogAction>
+              </AlertDialogContent>
+            </AlertDialog>
+          )}
         </div>
       )}
 
@@ -1440,21 +1594,28 @@ function StepIndicator({ current }: { current: Step }) {
   );
 }
 
+// Native number inputs may display localized digits even with dir="ltr".
+// Keep a trailing decimal point while typing, without rounding prices or quantities.
+function ReceiptDecimalInput({ value, onValue, ...props }: Omit<React.ComponentProps<typeof Input>, "onChange" | "value"> & {
+  value: string | number; onValue: (raw: string) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return <Input {...props} inputMode="decimal" dir="ltr" lang="en" value={draft ?? value}
+    onChange={e => {
+      const raw = receiptDecimalText(e.target.value);
+      if (!/^\d*(?:\.\d*)?$/.test(raw)) return;
+      setDraft(raw);
+      onValue(raw === "." ? "" : raw);
+    }}
+    onBlur={() => setDraft(null)} />;
+}
+
 function AmountInput({ value, label, onValue, invalid }: {
   value: string; label: string; onValue: (raw: string) => void; invalid?: boolean;
 }) {
-  // Keep a typing buffer only while focused. All comparisons use normalized cents.
-  const [draft, setDraft] = useState<string | null>(null);
-  return <Input dir="ltr" inputMode="decimal" aria-label={label} aria-invalid={invalid}
+  return <ReceiptDecimalInput aria-label={label} aria-invalid={invalid}
     className="text-center tabular-nums aria-invalid:border-destructive" placeholder="0.00"
-    value={draft ?? value}
-    onChange={e => {
-      const raw = e.target.value.replace(/[٠-٩]/g, c => String("٠١٢٣٤٥٦٧٨٩".indexOf(c)))
-        .replace(/[۰-۹]/g, c => String("۰۱۲۳۴۵۶۷۸۹".indexOf(c))).replace(/[٫,]/g, ".");
-      setDraft(raw);
-      onValue(raw);
-    }}
-    onBlur={() => setDraft(null)} />;
+    value={value} onValue={onValue} />;
 }
 
 function InvoiceComparison({ review }: { review: ReturnType<typeof purchaseReceiptReview> }) {
@@ -1475,7 +1636,9 @@ function InvoiceComparison({ review }: { review: ReturnType<typeof purchaseRecei
   </section>;
 }
 
-function ReceiveItemCard({ issueUnits, adjustment, exceeded, item, index, poCandidates, linkedElsewhereIds, onUpdate, onSupplierItemCodeChange, isSkuMatching, catalogDecisionError, onLink, onDelete }: {
+function ReceiveItemCard({ issueUnits, purchaseUnitName, adjustment, exceeded, item, index, poCandidates, linkedElsewhereIds, onUpdate, onSupplierItemCodeChange, isSkuMatching, catalogDecisionError, highlightFactor, onLink, onDelete }: {
+  purchaseUnitName: string;
+  highlightFactor: boolean;
   issueUnits: string[];
   adjustment: string | null;
   exceeded: boolean;
@@ -1490,7 +1653,6 @@ function ReceiveItemCard({ issueUnits, adjustment, exceeded, item, index, poCand
   onLink:   (inv: any) => void;
   onDelete?: () => void;
 }) {
-  const [editingPrice, setEditingPrice] = useState(false);
   const [catalogMatchMode, setCatalogMatchMode] = useState<"smart" | "manual">("smart");
   const [catalogSearch, setCatalogSearch] = useState("");
 
@@ -1520,7 +1682,7 @@ function ReceiveItemCard({ issueUnits, adjustment, exceeded, item, index, poCand
   const adjusted = adjustment != null && adjustment !== "0.00";
   const invalidVat = adjustment == null || (exceeded && adjusted);
   const linkedCode = item.internalCode; // The inventory code is assigned on linking or receipt, not the catalog ID.
-  const sameUnit = !!item.issueUnit && item.issueUnit.trim() === item.purchaseUnit.trim();
+  const sameUnit = !!item.issueUnit && item.issueUnit.trim() === purchaseUnitName;
   return <tbody className="max-lg:block max-lg:min-w-0 max-lg:rounded-xl max-lg:border max-lg:bg-card">
     <tr id={`receive-item-card-${index}`} className={cn("scroll-mt-4 lg:border-t max-lg:relative max-lg:grid max-lg:grid-cols-2 max-lg:gap-3 max-lg:rounded-xl max-lg:p-3 max-lg:text-start max-lg:[&>td]:min-w-0",
       item.hasDiff && "bg-amber-50", catalogDecisionError && "bg-destructive/5")}>
@@ -1537,18 +1699,18 @@ function ReceiveItemCard({ issueUnits, adjustment, exceeded, item, index, poCand
       <td className="lg:min-w-32">
         <span className="mb-1 block text-xs text-muted-foreground lg:hidden">الكمية قبل التحويل</span>
         <div className="flex items-center gap-1">
-          <Input type="number" aria-label="الكمية المستلمة" min={0.001} step={0.001} dir="ltr"
+          <ReceiptDecimalInput aria-label="الكمية المستلمة"
             className={cn("min-w-16",item.receivedQuantity !== item.requestedQuantity && "border-amber-400")}
             value={item.receivedQuantity || ""}
-            onChange={e => onUpdate({ receivedQuantity: Number(e.target.value) || 0 })} />
+            onValue={value => onUpdate({ receivedQuantity: Number(value) || 0 })} />
           <span className="text-xs" title="وحدة الاستلام الفعلية">{item.purchaseUnit}</span>
         </div>
       </td>
       <td className="lg:min-w-28">
         <span className="mb-1 block text-xs text-muted-foreground lg:hidden">سعر وحدة الشراء</span>
-        <Input aria-label="سعر وحدة الشراء قبل الضريبة" type="number" min={0} step={0.0001} dir="ltr"
-          value={editingPrice ? item.unitCost : displayPrice(item.unitCost)} placeholder="0.00"
-          onFocus={() => setEditingPrice(true)} onBlur={() => setEditingPrice(false)} onChange={e => onUpdate({ unitCost: e.target.value })}
+        <ReceiptDecimalInput aria-label="سعر وحدة الشراء قبل الضريبة"
+          value={displayPrice(item.unitCost)} placeholder="0.00"
+          onValue={unitCost => onUpdate({ unitCost })}
           className={cn(item.expectedUnitCost && Math.abs(Number(item.unitCost)-Number(item.expectedUnitCost))>0.01 && "border-amber-400")}/>
         {item.expectedUnitCost != null && item.expectedUnitCost !== "" &&
           <span className="mt-1 block text-xs text-muted-foreground">السعر المتوقع <bdi>{displayPrice(String(item.expectedUnitCost))}</bdi></span>}
@@ -1559,7 +1721,7 @@ function ReceiveItemCard({ issueUnits, adjustment, exceeded, item, index, poCand
           className="w-full rounded-md border bg-background py-2 text-sm" onChange={e => {
             const issueUnit = e.target.value;
             // Never carry a pack size over to a different issue unit.
-            onUpdate({ issueUnit, conversionFactor: issueUnit && issueUnit.trim() === item.purchaseUnit.trim() ? 1 : 0 });
+            onUpdate({ issueUnit, conversionFactor: issueUnit && issueUnit.trim() === purchaseUnitName ? 1 : 0 });
           }}>
           <option value="">اختر الوحدة</option>
           {issueUnits.map(unit=><option key={unit} value={unit}>{unit}</option>)}
@@ -1567,10 +1729,10 @@ function ReceiveItemCard({ issueUnits, adjustment, exceeded, item, index, poCand
       </td>
       <td className="lg:min-w-24">
         <span className="mb-1 block text-xs text-muted-foreground lg:hidden">معامل التحويل *</span>
-        <Input type="number" required min={0.001} step={0.001} dir="ltr" aria-label="معامل التحويل"
-          readOnly={sameUnit} className="read-only:bg-muted"
+        <ReceiptDecimalInput key={item.issueUnit} required id={`receipt-factor-${index}`} aria-label="معامل التحويل"
+          readOnly={sameUnit} className={cn("read-only:bg-muted", highlightFactor && "border-amber-600 ring-2 ring-amber-400")}
           aria-invalid={!(item.conversionFactor>0)} value={item.conversionFactor || ""}
-          onChange={e => onUpdate({ conversionFactor:Number(e.target.value) || 0 })} />
+          onValue={value => onUpdate({ conversionFactor:Number(value) || 0 })} />
       </td>
       <td className="font-semibold text-teal-700">
         <span className="mb-1 block text-xs font-normal text-muted-foreground lg:hidden">الكمية بعد التحويل</span>
@@ -1624,7 +1786,7 @@ function ReceiveItemCard({ issueUnits, adjustment, exceeded, item, index, poCand
                 expectedUnitCost:    cand?.estimatedUnitCost || undefined,
                 purchaseUnit:        item.purchaseUnit || cand?.unit || "قطعة",
                 ...(cand?.catalogItemId
-                  ? { linkedItemId: cand.catalogItemId, catalogLinkSource: "po" as const }
+                  ? { linkedItemId: cand.catalogItemId, catalogUnit: cand.catalogUnit, catalogLinkSource: "po" as const }
                   : item.catalogLinkSource === "po"
                     ? { linkedItemId: undefined, catalogLinkSource: undefined }
                     : {}),
@@ -1845,7 +2007,7 @@ function ReceiveItemCard({ issueUnits, adjustment, exceeded, item, index, poCand
                         );
                         if (!ok) return;
                       }
-                      onUpdate({ linkedItemId: match.catalogItemId, catalogLinkSource: "user" });
+                      onUpdate({ linkedItemId: match.catalogItemId, catalogUnit: match.unit, catalogLinkSource: "user" });
                     }}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -1915,7 +2077,7 @@ function ReceiveItemCard({ issueUnits, adjustment, exceeded, item, index, poCand
                           selected ? "border-green-300 bg-green-50" : "hover:bg-muted/60",
                         )}
                         onClick={() => {
-                          onUpdate({ linkedItemId: catalogItem.id, catalogLinkSource: "user" });
+                          onUpdate({ linkedItemId: catalogItem.id, catalogUnit: catalogItem.unit, catalogLinkSource: "user" });
                           toast.success("تم اختيار صنف الكتالوج", {
                             description: `${catalogItem.nameAr} — Catalog #${catalogItem.id}`,
                           });
@@ -1954,9 +2116,9 @@ function ReceiveItemCard({ issueUnits, adjustment, exceeded, item, index, poCand
         </div>
         <div className="space-y-3">
             <Field label="نسبة الضريبة (%)">
-              <Input type="number" min={0} max={100} step={0.01} dir="ltr"
+              <ReceiptDecimalInput aria-label="نسبة الضريبة"
                   value={Number.isFinite(item.taxRate) ? item.taxRate : ""}
-                  onChange={e => onUpdate({ taxRate: e.target.valueAsNumber })} />
+                  onValue={value => onUpdate({ taxRate: value ? Number(value) : NaN })} />
               </Field>
             <Field label="كود / SKU الصنف لدى المورد (اختياري)">
               <div className="relative">
